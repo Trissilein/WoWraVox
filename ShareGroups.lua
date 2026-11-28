@@ -3,7 +3,7 @@ ns.ShareGroups = ns.ShareGroups or {}
 local Share = ns.ShareGroups
 
 -- Export and import of aura groups and item rule groups as text. Pure functions: no frames, no saved variables written here.
--- Format: "WVX1:" .. Base64(Deflate(CBOR({ v = 1, kind = "aura-group", class = <token>, group = {...} })))
+-- Format: "WVX<n>:" .. Base64(Deflate(CBOR({ v = n, kind = "aura-group", class = <token>, group = {...} })))
 -- Item rules: the same wrapper with kind = "item-group" and items = { { name, message, enabled, members }, ... }.
 -- Text from another player is data only. Every field is checked against its type and range, unknown fields
 -- are dropped, "|" is escaped so no chat link or texture code survives, and nothing is loaded or executed.
@@ -13,6 +13,9 @@ local VERSION = 1
 -- Version 2 adds intermediate timeline markers (Markers.lua). A group without them still exports as version 1,
 -- so older WoWraVox versions keep reading it.
 local MARKER_VERSION = 2
+-- Version 3 adds the optional stack-threshold event. Ordinary groups keep their prior wire format.
+local STACK_VERSION = 3
+local DEFAULT_STACK_THRESHOLD = 3
 local MAX_MARKERS = 8
 -- 8 KB: a full group (100 IDs, 100 cast pairs, 100 cues, seven 200-byte texts) stays near 5 KB. A lower limit keeps
 -- the cost of a hostile paste (decode, decompress) and the 200-byte chat chunks small. Read by ShareChat.
@@ -24,6 +27,7 @@ local MAX_PAIRS = 100
 local MAX_SPECS = 8
 local MAX_TEXT = 200
 local MAX_ID = 2147483647
+local DEFAULT_SOUND_KIT = SOUNDKIT and SOUNDKIT.RAID_WARNING or 8959
 local MAX_ITEMS = 8   -- item rules in one shared group (both trinkets = 2)
 local MAX_MEMBERS = 4 -- slots or items inside one shared item rule
 
@@ -41,6 +45,12 @@ local ID_FIELDS = { "applySoundKitID", "expireSoundKitID" }
 local CUE_FIELDS = { "alertCategory", "expireCategory" }
 local CHANNEL_FIELDS = { "applySoundChannel", "expireSoundChannel" }
 local EVENT_KEYS = { "apply", "expire" }
+local PROFILE_KEYS = { "apply", "expire", "stacksReached" }
+local STACK_TEXT_FIELDS = { "stacksReachedMessage", "stacksReachedSoundMediaName" }
+local STACK_ID_FIELDS = { "stacksReachedSoundKitID" }
+local STACK_CHANNEL_FIELDS = { "stacksReachedSoundChannel" }
+local STACK_COPY_FIELDS = { "stackThresholdEnabled", "stackThreshold", "stacksReachedEnabled", "stacksReachedMessage",
+    "stacksReachedSoundEnabled", "stacksReachedSoundKitID", "stacksReachedSoundMediaName", "stacksReachedSoundChannel" }
 
 local function joined(...)
     local out = {}
@@ -128,6 +138,59 @@ local function unescapeText(value)
     return (value:gsub("||", "|"))
 end
 
+local function isIcon(value)
+    if type(value) == "number" then
+        return value > 0 and value == math.floor(value) and value == value
+            and value ~= math.huge and value ~= -math.huge
+    end
+    return type(value) == "string" and value ~= "" and #value <= 256 and not value:find("[%c|]")
+end
+
+local function sanitizeScreenProfile(profile, raw)
+    if type(profile) ~= "table" or type(profile.enabled) ~= "boolean" or type(profile.text) ~= "string"
+        or (profile.iconEnabled ~= nil and type(profile.iconEnabled) ~= "boolean")
+        or (profile.iconMode ~= nil and profile.iconMode ~= "spell" and profile.iconMode ~= "fixed")
+        or (profile.iconTexture ~= nil and not isIcon(profile.iconTexture)) then return nil end
+    return {
+        enabled = profile.enabled,
+        text = raw and unescapeText(profile.text) or cleanText(profile.text),
+        iconEnabled = profile.iconEnabled == true,
+        iconMode = profile.iconMode or "spell",
+        iconTexture = profile.iconTexture,
+    }
+end
+
+local function stackProfileConfigured(profile)
+    if profile == nil then return false end
+    if type(profile) ~= "table" then return true end
+    return profile.enabled == true or (type(profile.text) == "string" and profile.text ~= "")
+        or profile.iconEnabled == true or (profile.iconMode ~= nil and profile.iconMode ~= "spell")
+        or profile.iconTexture ~= nil
+end
+
+-- Default, disabled stack controls must not change the existing WVX1/WVX2 bytes.
+local function hasStackConfiguration(source)
+    if type(source) ~= "table" then return false end
+    if source.stackThresholdEnabled ~= nil and source.stackThresholdEnabled ~= false then return true end
+    if source.stackThreshold ~= nil and source.stackThreshold ~= DEFAULT_STACK_THRESHOLD then return true end
+    if source.stacksReachedEnabled ~= nil and source.stacksReachedEnabled ~= false then return true end
+    if source.stacksReachedMessage ~= nil and source.stacksReachedMessage ~= "" then return true end
+    if source.stacksReachedSoundEnabled ~= nil and source.stacksReachedSoundEnabled ~= false then return true end
+    if source.stacksReachedSoundMediaName ~= nil and source.stacksReachedSoundMediaName ~= "" then return true end
+    if source.stacksReachedSoundChannel ~= nil and source.stacksReachedSoundChannel ~= "Master" then return true end
+    if source.stacksReachedSoundKitID ~= nil and (not isID(source.stacksReachedSoundKitID)
+        or source.stacksReachedSoundKitID ~= DEFAULT_SOUND_KIT) then return true end
+    local profiles = type(source.screenProfiles) == "table" and source.screenProfiles or nil
+    return profiles ~= nil and stackProfileConfigured(profiles.stacksReached) or false
+end
+
+local function hasStackFields(source)
+    for _, key in ipairs(STACK_COPY_FIELDS) do
+        if source[key] ~= nil then return true end
+    end
+    return type(source.screenProfiles) == "table" and source.screenProfiles.stacksReached ~= nil or false
+end
+
 -- A sequence of positive integers: 1-based, no holes, no extra keys, duplicates removed.
 local function idList(value, max)
     if type(value) ~= "table" or countKeys(value) ~= #value or #value > max then return nil end
@@ -155,9 +218,11 @@ local function idMap(value, validValue)
 end
 
 -- Type and range check of one group. Returns a new table with only whitelisted fields, or nil.
--- raw = true (export): texts get "||" turned back into "|" (unescapeText); false (import): texts are cleaned with cleanText.
-local function sanitizeGroup(source, raw)
+-- raw = true (export): texts get "||" turned back into "|"; false (import): texts are cleaned with cleanText.
+local function sanitizeGroup(source, raw, version)
     if type(source) ~= "table" then return nil end
+    local stacks = version == STACK_VERSION
+    if not stacks and hasStackFields(source) then return nil end
     local out = {}
     for _, key in ipairs(TEXT_FIELDS) do
         local v = source[key]
@@ -192,6 +257,41 @@ local function sanitizeGroup(source, raw)
         if v ~= nil then
             if not isChannel(v) then return nil end
             out[key] = v
+        end
+    end
+    if stacks then
+        if type(source.stackThresholdEnabled) ~= "boolean" or type(source.stackThreshold) ~= "number"
+            or source.stackThreshold ~= source.stackThreshold or source.stackThreshold < 1
+            or source.stackThreshold > 999 or source.stackThreshold ~= math.floor(source.stackThreshold) then return nil end
+        out.stackThresholdEnabled = source.stackThresholdEnabled
+        out.stackThreshold = source.stackThreshold
+        for _, key in ipairs(STACK_TEXT_FIELDS) do
+            local v = source[key]
+            if v ~= nil then
+                if type(v) ~= "string" then return nil end
+                out[key] = raw and unescapeText(v) or cleanText(v)
+            end
+        end
+        for _, key in ipairs({ "stacksReachedEnabled", "stacksReachedSoundEnabled" }) do
+            local v = source[key]
+            if v ~= nil then
+                if type(v) ~= "boolean" then return nil end
+                out[key] = v
+            end
+        end
+        for _, key in ipairs(STACK_ID_FIELDS) do
+            local v = source[key]
+            if v ~= nil then
+                if not isID(v) then return nil end
+                out[key] = v
+            end
+        end
+        for _, key in ipairs(STACK_CHANNEL_FIELDS) do
+            local v = source[key]
+            if v ~= nil then
+                if not isChannel(v) then return nil end
+                out[key] = v
+            end
         end
     end
     if source.spellIDs ~= nil then
@@ -234,8 +334,8 @@ local function sanitizeGroup(source, raw)
             if m.category ~= nil and not isCue(m.category, true) then return nil end
             local screen
             if m.screen ~= nil then
-                if type(m.screen) ~= "table" or type(m.screen.enabled) ~= "boolean" or type(m.screen.text) ~= "string" then return nil end
-                screen = { enabled = m.screen.enabled, text = raw and unescapeText(m.screen.text) or cleanText(m.screen.text) }
+                screen = sanitizeScreenProfile(m.screen, raw)
+                if not screen then return nil end
             end
             local function text(v) if v == nil then return nil end return raw and unescapeText(v) or cleanText(v) end
             out.markers[i] = {
@@ -249,14 +349,16 @@ local function sanitizeGroup(source, raw)
         local profiles = source.screenProfiles
         if type(profiles) ~= "table" then return nil end
         out.screenProfiles = {}
-        for _, key in ipairs(EVENT_KEYS) do
+        for _, key in ipairs(stacks and PROFILE_KEYS or EVENT_KEYS) do
             local p = profiles[key]
             if p ~= nil then
-                if type(p) ~= "table" or type(p.enabled) ~= "boolean" or type(p.text) ~= "string" then return nil end
-                out.screenProfiles[key] = { enabled = p.enabled, text = raw and unescapeText(p.text) or cleanText(p.text) }
+                local screen = sanitizeScreenProfile(p, raw)
+                if not screen then return nil end
+                out.screenProfiles[key] = screen
             end
         end
     end
+    if stacks and not hasStackConfiguration(out) then return nil end
     return out
 end
 
@@ -323,10 +425,20 @@ end
 
 -- Whitelisted copy of a local rule. Personal values (voice, volume, speed, font, colour, position, id,
 -- enabled, builtin, presetID) are never read here.
-local function pickGroup(rule)
+local function pickGroup(rule, includeStacks)
     local group = {}
     for _, key in ipairs(EXPORT_FIELDS) do
         if rule[key] ~= nil then group[key] = rule[key] end
+    end
+    if includeStacks then
+        group.stackThresholdEnabled = rule.stackThresholdEnabled
+        if group.stackThresholdEnabled == nil then group.stackThresholdEnabled = false end
+        group.stackThreshold = rule.stackThreshold
+        if group.stackThreshold == nil then group.stackThreshold = DEFAULT_STACK_THRESHOLD end
+        for _, key in ipairs({ "stacksReachedEnabled", "stacksReachedMessage", "stacksReachedSoundEnabled",
+            "stacksReachedSoundKitID", "stacksReachedSoundMediaName", "stacksReachedSoundChannel" }) do
+            if rule[key] ~= nil then group[key] = rule[key] end
+        end
     end
     if type(rule.screenProfiles) == "table" then
         group.screenProfiles = {}
@@ -336,7 +448,24 @@ local function pickGroup(rule)
                 group.screenProfiles[key] = {
                     enabled = p.enabled == true,
                     text = type(p.text) == "string" and p.text or "",
+                    iconEnabled = p.iconEnabled == true,
+                    iconMode = p.iconMode == "fixed" and "fixed" or "spell",
+                    iconTexture = p.iconTexture,
                 }
+            end
+        end
+        if includeStacks and rule.screenProfiles.stacksReached ~= nil then
+            local p = rule.screenProfiles.stacksReached
+            if type(p) == "table" then
+                group.screenProfiles.stacksReached = {
+                    enabled = p.enabled == true,
+                    text = type(p.text) == "string" and p.text or "",
+                    iconEnabled = p.iconEnabled == true,
+                    iconMode = p.iconMode == "fixed" and "fixed" or "spell",
+                    iconTexture = p.iconTexture,
+                }
+            else
+                group.screenProfiles.stacksReached = p
             end
         end
     end
@@ -351,7 +480,11 @@ local function pickGroup(rule)
                 soundEnabled = rule[key .. "SoundEnabled"] == true, soundMediaName = rule[key .. "SoundMediaName"],
                 soundKitID = rule[key .. "SoundKitID"], soundChannel = rule[key .. "SoundChannel"],
                 category = key ~= "beforeExpire" and rule[key .. "Category"] or nil,
-                screen = type(p) == "table" and { enabled = p.enabled == true, text = type(p.text) == "string" and p.text or "" } or nil,
+                screen = type(p) == "table" and {
+                    enabled = p.enabled == true, text = type(p.text) == "string" and p.text or "",
+                    iconEnabled = p.iconEnabled == true, iconMode = p.iconMode == "fixed" and "fixed" or "spell",
+                    iconTexture = p.iconTexture,
+                } or nil,
             }
         end
     end
@@ -359,7 +492,7 @@ local function pickGroup(rule)
     return group
 end
 
--- "WVX1:" .. Base64(Deflate(CBOR(payload))), or nil when one of the three steps gives nothing.
+-- "WVX<n>:" .. Base64(Deflate(CBOR(payload))), or nil when one of the three steps gives nothing.
 local function encodePayload(api, payload)
     local cbor = api.SerializeCBOR(payload)
     local packed = type(cbor) == "string" and api.CompressString(cbor) or nil
@@ -373,9 +506,10 @@ local function exportRule(rule)
     if rule.builtin then return false, "builtin" end
     local api = C_EncodingUtil
     if type(api) ~= "table" then return false, ERR_CLIENT end
-    local group = sanitizeGroup(pickGroup(rule), true)
+    local includeStacks = hasStackConfiguration(rule)
+    local group = sanitizeGroup(pickGroup(rule, includeStacks), true, includeStacks and STACK_VERSION or VERSION)
     if not group then return false, ERR_INVALID end
-    local version = group.markers and MARKER_VERSION or VERSION
+    local version = includeStacks and STACK_VERSION or (group.markers and MARKER_VERSION or VERSION)
     local text = encodePayload(api, { v = version, kind = "aura-group", class = playerClassToken(), group = group })
     if not text then return false, ERR_INVALID end
     return true, text
@@ -418,7 +552,7 @@ local function parseText(text)
     body = (body:gsub("%s+$", ""))
     local version = body:match("^WVX(%d+):")
     if not version then return nil, ERR_NOT_EXPORT end
-    if version ~= "1" and version ~= "2" then return nil, ERR_VERSION end
+    if version ~= "1" and version ~= "2" and version ~= "3" then return nil, ERR_VERSION end
     local api = C_EncodingUtil
     if type(api) ~= "table" then return nil, ERR_CLIENT end
     local data = body:sub(#("WVX" .. version .. ":") + 1)
@@ -430,10 +564,11 @@ local function parseText(text)
     if #packed > MAX_DECODED then return nil, ERR_TOO_LARGE end
     local payload = api.DeserializeCBOR(packed)
     if type(payload) ~= "table" then return nil, ERR_INVALID end
-    if payload.v ~= VERSION and payload.v ~= MARKER_VERSION then return nil, ERR_VERSION end
-    if tostring(payload.v) ~= version then return nil, ERR_VERSION end
+    if payload.v ~= VERSION and payload.v ~= MARKER_VERSION and payload.v ~= STACK_VERSION then return nil, ERR_VERSION end
+    if payload.v ~= tonumber(version) then return nil, ERR_VERSION end
     local kind = payload.kind
     if kind ~= "aura-group" and kind ~= "item-group" then return nil, ERR_INVALID end
+    if version == "3" and kind ~= "aura-group" then return nil, ERR_VERSION end
     local class = payload.class
     if class ~= nil and (type(class) ~= "string" or #class > 16 or not class:match("^%u+$")) then
         return nil, ERR_INVALID
@@ -441,11 +576,11 @@ local function parseText(text)
     if kind == "item-group" then
         local items = sanitizeItems(payload.items, false)
         if not items then return nil, ERR_INVALID end
-        return items, { class = class, version = VERSION, kind = kind }
+        return items, { class = class, version = tonumber(version), kind = kind }
     end
-    local group = sanitizeGroup(payload.group, false)
+    local group = sanitizeGroup(payload.group, false, tonumber(version))
     if not group then return nil, ERR_INVALID end
-    return group, { class = class, version = VERSION }
+    return group, { class = class, version = tonumber(version) }
 end
 
 local function lookupSpell(spellID)
@@ -458,7 +593,7 @@ local function lookupSpell(spellID)
     return name, okIcon and icon or nil
 end
 
--- ok, text ("WVX1:...") or ok=false, error text. Built-in rules return false, "builtin".
+-- ok, text ("WVX1/2/3:...") or ok=false, error text. Built-in rules return false, "builtin".
 function Share.Export(rule)
     local ok, result, text = pcall(exportRule, rule)
     if not ok then return false, ERR_INVALID end
@@ -547,12 +682,27 @@ function Share.ToRule(group, meta)
             rule[key] = type(v) == "table" and shallowCopy(v) or v
         end
     end
+    for _, key in ipairs(STACK_COPY_FIELDS) do
+        local v = group[key]
+        if v ~= nil then rule[key] = v end
+    end
     if group.screenProfiles then
-        for _, key in ipairs(EVENT_KEYS) do
+        for _, key in ipairs(PROFILE_KEYS) do
             local p = group.screenProfiles[key]
-            if p and rule.screenProfiles and rule.screenProfiles[key] then
-                rule.screenProfiles[key].enabled = p.enabled
-                rule.screenProfiles[key].text = p.text
+            if p then
+                rule.screenProfiles = rule.screenProfiles or {}
+                local target = rule.screenProfiles[key]
+                if not target and key == "stacksReached" then
+                    target = type(ns.newScreenProfile) == "function" and ns.newScreenProfile(false, "") or {}
+                    rule.screenProfiles[key] = target
+                end
+                if target then
+                    target.enabled = p.enabled
+                    target.text = p.text
+                    target.iconEnabled = p.iconEnabled
+                    target.iconMode = p.iconMode
+                    target.iconTexture = p.iconTexture
+                end
             end
         end
     end
@@ -581,6 +731,9 @@ function Share.ToRule(group, meta)
                 rule.screenProfiles[key] = rule.screenProfiles[key] or {}
                 rule.screenProfiles[key].enabled = m.screen.enabled
                 rule.screenProfiles[key].text = m.screen.text
+                rule.screenProfiles[key].iconEnabled = m.screen.iconEnabled
+                rule.screenProfiles[key].iconMode = m.screen.iconMode
+                rule.screenProfiles[key].iconTexture = m.screen.iconTexture
             end
         end
         ns.Markers.Normalize(rule, "auras")
@@ -710,6 +863,31 @@ local function cueText(cue)
     return L("Category cue: %s", L(label))
 end
 
+local function describeStackOutput(group, profile)
+    local outputs = {}
+    if group.stacksReachedEnabled == true then
+        local message = group.stacksReachedMessage
+        outputs[#outputs + 1] = type(message) == "string" and message ~= ""
+            and L("Spoken: %s", message) or L("Spoken output enabled")
+    end
+    if profile and profile.enabled == true then
+        outputs[#outputs + 1] = type(profile.text) == "string" and profile.text ~= ""
+            and L("Screen: %s", profile.text) or L("Screen output enabled")
+    end
+    if profile and profile.iconEnabled == true then outputs[#outputs + 1] = L("Icon enabled") end
+    local sound = soundText(group, "stacksReached")
+    if sound then
+        outputs[#outputs + 1] = sound
+    elseif group.stacksReachedSoundEnabled == true then
+        outputs[#outputs + 1] = L("Sound output enabled")
+    end
+    if #outputs == 0 then outputs[1] = L("No outputs configured") end
+    local threshold = group.stackThreshold or DEFAULT_STACK_THRESHOLD
+    local state = group.stackThresholdEnabled == true and L("Enabled at %d stacks", threshold)
+        or L("Disabled at %d stacks", threshold)
+    return { label = L("Stacks reached"), text = state .. "; " .. table.concat(outputs, "; ") }
+end
+
 -- Names of the enabled item rules that already have this slot as a member (first two names only) and the total count.
 -- Returns nil when no database is loaded. Exact-item members are not compared: a slot is what rules overlap on.
 local function overlappingItemNames(slotID)
@@ -786,6 +964,9 @@ function Share.Describe(group, meta)
     addText(preview.texts, "On expiration", true, soundText(group, "expire"))
     addText(preview.texts, "On application", true, cueText(group.alertCategory))
     addText(preview.texts, "On expiration", true, cueText(group.expireCategory))
+    if hasStackConfiguration(group) then
+        preview.texts[#preview.texts + 1] = describeStackOutput(group, profiles.stacksReached)
+    end
     local ownClass = playerClassToken()
     if meta and meta.class ~= nil and meta.class ~= ownClass then
         table.insert(preview.notes, L("This group was made for another class."))

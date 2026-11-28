@@ -350,3 +350,26 @@ now = 26
 cooldownData[4001] = nil
 scan(rules, "SPELL_UPDATE_COOLDOWN")
 check("Cooldown trigger announces ready", #notices == 2 and notices[2].cause == "offCooldown")
+
+reset()
+cycles = {}
+tracking.cycle = function(rule, startTime, duration) cycles[#cycles + 1] = {start = startTime, duration = duration} end
+local shield = makeRule("holy-shield", 20925, "cooldown")
+ns.foreverCastCooldowns = { [20925] = 10 }
+cooldownData[20925] = "SECRET"
+now = 100
+tracking.OnCast(20925, "holy-shield-cast", {shield})
+tracking.OnCast(20925, "holy-shield-cast", {shield})
+check("a confirmed Holy Shield cast anchors the timeline when the cooldown is hidden",
+    #cycles == 1 and cycles[1].start == 100 and cycles[1].duration == 10 and #notices == 1)
+check("the exact native cooldown watcher is armed from that cast", durationCalls.cooldown == 1)
+finishRecharge(shield)
+check("an early callback with hidden cooldown does not say Ready", #notices == 1)
+now = 100.15
+scan({shield}, "CAST_COOLDOWN")
+now = 110
+finishRecharge(shield)
+check("Holy Shield says Ready once on confirmed native completion",
+    #notices == 2 and notices[2].cause == "offCooldown" and cycles[#cycles].start == nil)
+scan({shield}, "SPELL_UPDATE_COOLDOWN")
+check("a second cooldown event does not repeat the Holy Shield alert", #notices == 2)

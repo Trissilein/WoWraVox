@@ -78,6 +78,7 @@ local opened = {}
 ns.ShareUI.openImport = function(text) opened[#opened + 1] = text end
 
 local TEXT = "WVX1:" .. string.rep("AbC+/=", 100)
+local STACK_TEXT = "WVX3:" .. string.rep("AbC+/=", 100)
 
 -- Marker --------------------------------------------------------------------------------------------------
 do
@@ -106,6 +107,10 @@ do
     check("offer: kept in memory with a 10 minute expiry", Chat.offers[code].text == TEXT and Chat.offers[code].expires == clock + 600)
     local again = Chat.MakeOffer(TEXT, "Shield group")
     check("offer: same text reuses the code", again == code and #Chat.offerOrder == 1)
+    local stackCode, stackMarker = Chat.MakeOffer(STACK_TEXT, "Stack group")
+    check("offer: WVX3 export accepted for chat share", stackCode and stackMarker:find("Stack group", 1, true) ~= nil
+        and Chat.offers[stackCode].text == STACK_TEXT)
+    check("offer: unsupported WVX4 prefix refused", Chat.MakeOffer("WVX4:abc", "x") == nil)
     check("offer: wrong prefix refused", Chat.MakeOffer("hello", "x") == nil)
     check("offer: odd characters refused", Chat.MakeOffer("WVX1:abc def", "x") == nil and Chat.MakeOffer("WVX1:abc\0", "x") == nil)
     check("offer: non-string refused", Chat.MakeOffer(nil, "x") == nil and Chat.MakeOffer({}, "x") == nil and Chat.MakeOffer(SECRET, "x") == nil)

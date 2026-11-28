@@ -12,6 +12,12 @@ Skin.registry = setmetatable({}, { __mode = "k" })   -- widget -> { [kind] = tru
 Skin.state = setmetatable({}, { __mode = "k" })      -- widget -> state machine (weak)
 Skin.ACCENT_MIX = 0.35
 Skin.ERROR_LIMIT = 50
+-- The one spacing scale (px). tight = inside a group (tab / button rows), gap = between sibling panels,
+-- margin = window margin. FACE_INSET = padding between a button/tab outline and its face (fill + text);
+-- OUTLINE_SELECTED = width of the widest (selected) outline, so the face starts OUTLINE_SELECTED + FACE_INSET in.
+Skin.SPACE = { tight = 4, gap = 8, wide = 12, margin = 16 }
+Skin.FACE_INSET = 4
+Skin.OUTLINE_SELECTED = 2
 
 -- ---------------------------------------------------------------------------------------------
 -- Basics: names, active skin, error collection
@@ -545,6 +551,7 @@ function Skin.HideAddonFills(widget, extra)
     Skin.Hide(widget.bg)
     Skin.Hide(widget.texture)
     Skin.Hide(widget.bottomEdge)
+    Skin.Hide(widget.topEdge)
     local groups = { widget.corners, widget.lines, extra.hide } -- holes are normal: index, never ipairs
     for index = 1, 3 do
         if type(groups[index]) == "table" then

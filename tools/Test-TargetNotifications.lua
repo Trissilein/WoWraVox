@@ -500,6 +500,45 @@ check("aurasAreSecret falls back to combat lockdown", ns._Aura.aurasAreSecret() 
 InCombatLockdown = function() return false end
 check("aurasAreSecret falls back to false outside combat", ns._Aura.aurasAreSecret() == false)
 
+-- Restriction check: auras AND cooldowns; an API that exists but fails, answers a non-boolean or a secret value counts as
+-- restricted (fail closed); only a missing API falls back to combat lockdown. MOCKED: C_Secrets, issecretvalue.
+do
+    local savedSecretCheck, secretToken = issecretvalue, {}
+    issecretvalue = function(value) return value == secretToken end
+    local function ask(auras, cooldowns, combat)
+        C_Secrets = { ShouldAurasBeSecret = auras, ShouldCooldownsBeSecret = cooldowns }
+        InCombatLockdown = function() return combat end
+        return ns._Aura.aurasAreSecret()
+    end
+    local function answer(value) return function() return value end end
+    local function failing() error("API error") end
+    check("restriction: both readable and false is not restricted", ask(answer(false), answer(false), true) == false)
+    check("restriction: restricted cooldowns alone restrict", ask(answer(false), answer(true), false) == true)
+    check("restriction: restricted auras alone restrict", ask(answer(true), answer(false), false) == true)
+    check("restriction: a failing cooldown API is restricted", ask(answer(false), failing, false) == true)
+    check("restriction: a failing aura API is restricted", ask(failing, answer(false), false) == true)
+    check("restriction: a non-boolean answer is restricted", ask(answer(false), answer(nil), false) == true
+        and ask(answer("no"), answer(false), false) == true)
+    check("restriction: a secret answer is restricted", ask(answer(false), answer(secretToken), false) == true)
+    check("restriction: with the cooldown API missing, the aura answer decides",
+        ask(answer(false), nil, true) == false and ask(answer(true), nil, false) == true)
+    check("restriction: with the aura API missing, the cooldown answer decides", ask(nil, answer(false), true) == false)
+    check("restriction: a missing API in the table falls back to combat lockdown",
+        ask(nil, nil, true) == true and ask(nil, nil, false) == false)
+    issecretvalue = savedSecretCheck
+
+    runTimers()
+    local realRefresh = ns.AuraSoundFallback.Refresh
+    ns.AuraSoundFallback.Refresh = function() end -- the sync that the event queues ends in a sound refresh
+    local before = #timerCallbacks
+    local ok, err = pcall(ns.onEvent, ns.eventFrame, "ADDON_RESTRICTION_STATE_CHANGED")
+    check("ADDON_RESTRICTION_STATE_CHANGED queues an aura sync", ok and #timerCallbacks == before + 1, tostring(err))
+    runTimers()
+    ns.AuraSoundFallback.Refresh = realRefresh
+    C_Secrets = nil
+    InCombatLockdown = function() return false end
+end
+
 -- Removed foreign-target feature: old saved fields are dropped and no target API remains.
 local legacy = { autoAnnounceTarget = true, otherTargetMessage = "x {target}", targetMessage = "y" }
 ns.normalizeTargetRule(legacy)
@@ -1406,6 +1445,8 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
         function object:SetBackdropColor() end
         function object:SetBackdropBorderColor() end
         function object:SetPoint() end
+        function object:SetTexture(value) self.texture = value end
+        function object:SetTexCoord() end
         function object:SetJustifyH() end
         function object:SetJustifyV() end
         function object:SetWordWrap() end
@@ -1413,7 +1454,11 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
         function object:EnableMouse(value) self.mouseEnabled = value end
         function object:Hide() self.shown = false end
         function object:Show() self.shown = true end
+        function object:SetShown(value) self.shown = value end
         function object:SetText(value) self.value = value end
+        function object:CreateTexture()
+            return newUIObject()
+        end
         function object:CreateFontString(_, _, template)
             local font = newUIObject()
             font.font = template
@@ -1496,6 +1541,7 @@ do
         end
         function fs:GetFont() return self.font end
         function fs:SetFontObject(object) self.font = object end
+        function fs:SetShown(value) self.shown = value end
         function fs:SetText(value)
             if not self.font then error("Font not set") end
             self.value = value
@@ -1514,11 +1560,14 @@ do
     ns.getRuleScreenProfile = function() return { enabled = true, font = "Friz Quadrata", style = "NONE",
         size = 32, color = { r = 1, g = 1, b = 1, a = 1 } } end
     ns.getScreenFontChoiceByKey = function() return { key = "Friz Quadrata", path = "Fonts\\FRIZQT__.TTF" } end
-    local frame = { text = fontString(nil), Show = function() end }
+    local function iconTexture()
+        return { SetTexture = function(self, value) self.value = value end, SetShown = function(self, value) self.shown = value end }
+    end
+    local frame = { text = fontString(nil), icon = iconTexture(), Show = function() end }
     ns.getScreenFrame = function() return frame end
 
     -- Frames created from the template already have a font: SetText works.
-    local templated = { text = fontString("GameFontNormal"), Show = function() end }
+    local templated = { text = fontString("GameFontNormal"), icon = iconTexture(), Show = function() end }
     ns.getScreenFrame = function() return templated end
     local okTemplate = pcall(ns.showScreenText, { id = "t" }, "apply", "Hello")
     check("screen text: a templated FontString accepts text", okTemplate and templated.text.value == "Hello")
@@ -1535,6 +1584,26 @@ do
     local okFallback = pcall(ns.showScreenText, { id = "f" }, "apply", "Fallback")
     check("screen text: a font file that does not load falls back to Friz Quadrata",
         okFallback and frame.text.value == "Fallback" and frame.text.font == "Fonts\\FRIZQT__.TTF")
+
+    local realResolveIcon, realSpellAPI = ns.resolveScreenIcon, C_Spell
+    local iconProfile = { enabled = false, text = "", iconEnabled = true, iconMode = "spell", font = "Friz Quadrata",
+        size = 32, style = "NONE", color = { r = 1, g = 1, b = 1, a = 1 } }
+    ns.getRuleScreenProfile = function() return iconProfile end
+    C_Spell = { GetSpellTexture = function(spellID) return spellID == 20473 and 135972 or nil end }
+    local autoIcon = realResolveIcon({ spellID = 20473 }, "apply")
+    iconProfile.iconMode, iconProfile.iconTexture = "fixed", "Spell_Holy_RighteousnessAura"
+    local fixedIcon = realResolveIcon({ spellID = 20473 }, "apply")
+    check("screen icon: spell icon is automatic and fixed icon overrides it",
+        autoIcon == 135972 and fixedIcon == "INTERFACE\\ICONS\\Spell_Holy_RighteousnessAura",
+        tostring(autoIcon) .. "/" .. tostring(fixedIcon))
+    local iconOnly = { text = fontString("GameFontNormal"), icon = iconTexture(), Show = function() end }
+    ns.getScreenFrame = function() return iconOnly end
+    local okIconOnly = pcall(ns.showScreenText, { id = "icon-only", spellID = 20473 }, "apply", "", false)
+    check("screen icon: can show alone when screen text is disabled",
+        okIconOnly and iconOnly.icon.value == "INTERFACE\\ICONS\\Spell_Holy_RighteousnessAura"
+        and iconOnly.icon.shown == true and iconOnly.text.shown == false)
+    C_Spell = realSpellAPI
+    ns.resolveScreenIcon = realResolveIcon
 
     ns.getScreenFrame, ns.getScreenFontChoiceByKey = realFrame, realFontChoice
     ns.getRuleScreenProfile, ns.fitScreenFrame = realProfile, realFitNow
@@ -2369,6 +2438,271 @@ do
         hookCalls, loaders = {}, {}
         return realPcall(loadTooltipFile)
     end
+
+    do
+        local savedClass, savedLevel, savedSlash, savedScreen = UnitClass, UnitLevel, SlashCmdList, ns.showScreenText
+        UnitClass = function() return "Paladin", "PALADIN" end
+        UnitLevel = function() return 39 end
+        SlashCmdList = {}
+        local shown = 0
+        ns.showScreenText = function(_, _, text)
+            check("echo uses the existing screen output", text == "Switch seals!")
+            shown = shown + 1
+        end
+        WoWraVoxDB = { settings = {}, auras = {}, items = {}, skills = {} }
+        local icon = newIcon(123)
+        local count, unit, echoID = 1, "player", 1311703
+        icon.auraInstanceID = 302
+        local applications = { value = "" }
+        function applications:SetText(value) self.value = value end
+        function icon:GetApplicationsFontString() return applications end
+        function icon:GetAuraDataUnit() return unit end
+        function icon:GetAuraDataCached() return {spellId = echoID, auraInstanceID = self.auraInstanceID, applications = count} end
+        function icon:RefreshApplications() end
+        check("for echo testing, real CDM hooks load", loadTooltip({icon}))
+        local frame
+        local oldPresets = ns.AuraPresets
+        local talentSelected = true
+        ns.AuraPresets = { IsTalentSelected = function(id) return id == 1310735 and talentSelected end }
+        loadSealEcho()
+        frame = { OnEvent = function(_, event, unitOrLevel, update)
+            if event == "UNIT_AURA" and unitOrLevel == "player" then
+                local updated = type(update) == "table" and update.updatedAuraInstanceIDs
+                if type(updated) == "table" and C_UnitAuras.GetAuraDataByAuraInstanceID then
+                    for _, instanceID in ipairs(updated) do
+                        local aura = C_UnitAuras.GetAuraDataByAuraInstanceID("player", instanceID)
+                        if aura then ns.SealEcho.Observe(aura.spellId, aura.applications, instanceID) end
+                    end
+                else
+                    for spellID, aura in pairs(live) do
+                        ns.SealEcho.Observe(spellID, aura.applications, aura.auraInstanceID)
+                    end
+                end
+            end
+            ns.SealEcho.HandleEvent(event, unitOrLevel, update)
+        end }
+        check("the seal echo preset cannot be added below level 40",
+            not ns.SealEcho.IsAvailable() and ns.SealEcho.GetOrCreateRule() == nil)
+        frame:OnEvent("PLAYER_LEVEL_UP", 40)
+        talentSelected = false
+        check("level 40 without Unsealed Wrath does not offer the preset", not ns.SealEcho.IsAvailable())
+        talentSelected = true
+        check("selected Unsealed Wrath makes the preset available without adding a rule",
+            ns.SealEcho.IsAvailable() and not ns.SealEcho.IsEnabled() and #WoWraVoxDB.auras == 0)
+        local preset = ns.SealEcho.GetOrCreateRule()
+        check("the preset creates one regular aura rule with six triggers and audio on by default",
+            ns.SealEcho.IsEnabled() and preset.id and #preset.spellIDs == 6
+            and preset.stackThresholdEnabled and preset.stackThreshold == 3 and preset.stacksReachedEnabled
+            and not preset.applyEnabled and not preset.screenProfiles.stacksReached.enabled
+            and ns.SealEcho.GetOrCreateRule() == preset and #WoWraVoxDB.auras == 1)
+        local legacyScreen = { enabled = true, text = "Legacy screen", iconEnabled = true }
+        local legacyEcho = { presetID = "seal-echoes", echoExperimental = false,
+            applyEnabled = true, applyMessage = "Legacy output", applySoundEnabled = true,
+            applySoundMediaName = "Legacy tone", applySoundKitID = 4321, applySoundChannel = "SFX",
+            applyScreenEnabled = true, applyScreenText = "Legacy screen", applyScreenIconEnabled = true,
+            screenProfiles = { apply = legacyScreen } }
+        ns.SealEcho.MigrateRule(legacyEcho)
+        check("legacy Echo migrates apply outputs to stacksReached and keeps experimental opt-in",
+            legacyEcho.stackThresholdEnabled == true and legacyEcho.stackThreshold == 3
+            and legacyEcho.stacksReachedEnabled == true and legacyEcho.stacksReachedMessage == "Legacy output"
+            and legacyEcho.stacksReachedSoundEnabled == true and legacyEcho.stacksReachedSoundMediaName == "Legacy tone"
+            and legacyEcho.stacksReachedSoundKitID == 4321 and legacyEcho.stacksReachedSoundChannel == "SFX"
+            and legacyEcho.screenProfiles.stacksReached == legacyScreen and legacyEcho.echoExperimental == false)
+        legacyEcho.applyMessage = "Edited after migration"
+        ns.SealEcho.MigrateRule(legacyEcho)
+        check("legacy Echo output migration is idempotent", legacyEcho.stacksReachedMessage == "Legacy output")
+        preset.screenProfiles.stacksReached.enabled = true -- screen output stays opt-in for the preset
+        icon:RefreshApplications()
+        count = 2; icon:RefreshApplications()
+        count = hiddenValue; icon:RefreshApplications()
+        check("one, two and unknown stacks stay silent", shown == 0)
+        unit = "target"; count = 3; icon:RefreshApplications()
+        check("CDM target stacks stay silent", shown == 0)
+        local readCached = icon.GetAuraDataCached
+        function icon:GetAuraDataCached() return { spellId = hiddenValue, applications = count } end
+        function icon:GetLinkedSpell() return echoID end
+        unit = "player"; count = 2; applications:SetText("2")
+        count = 2; applications:SetText("3")
+        check("visible CDM counter announces immediately at the 2-to-3 stack change",
+            shown == 1 and tts[#tts] == "Switch seals!")
+        unit = "player"; icon:RefreshApplications(); icon:RefreshApplications()
+        check("CDM confirmation after the counter does not duplicate the alert", shown == 1 and tts[#tts] == "Switch seals!")
+        icon.GetAuraDataCached, icon.GetLinkedSpell = readCached, nil
+        live[echoID] = { applications = 3, auraInstanceID = 302 }
+        frame:OnEvent("UNIT_AURA", "player")
+        check("the same instance from both sources stays deduplicated", shown == 1)
+        live[echoID].applications = 1; frame:OnEvent("UNIT_AURA", "player")
+        live[echoID].applications = 3; frame:OnEvent("UNIT_AURA", "player")
+        check("stale direct snapshots cannot rearm or duplicate a fresh CDM threshold", shown == 1)
+        now = now + 2
+        live[echoID].applications = 1; frame:OnEvent("UNIT_AURA", "player")
+        live[echoID].applications = 3; frame:OnEvent("UNIT_AURA", "player")
+        check("a readable drop below three rearms after CDM freshness expires", shown == 2)
+        echoID = 1328206; icon.auraInstanceID = 303; count = hiddenValue
+        C_UnitAuras.GetAuraApplicationDisplayCount = function(unitToken, instanceID)
+            if unitToken == "player" and instanceID == 303 then return tostring(count) end
+        end
+        count = 2; icon:RefreshApplications()
+        count = 3
+        icon:RefreshApplications()
+        check("another seal echo can reach its own threshold via a public display count", shown == 3)
+        C_UnitAuras.GetAuraApplicationDisplayCount = nil
+        live[1311703] = nil
+        local updatedCount = 2
+        C_UnitAuras.GetAuraDataByAuraInstanceID = function(_, id)
+            if id == 305 then return { spellId = 1311703, applications = updatedCount } end
+        end
+        frame:OnEvent("UNIT_AURA", "player", { updatedAuraInstanceIDs = { 305 } })
+        updatedCount = 3
+        frame:OnEvent("UNIT_AURA", "player", { updatedAuraInstanceIDs = { 305 } })
+        check("Echo of Command can use its instance update without a spell query or CDM frame", shown == 4)
+        C_UnitAuras.GetAuraDataByAuraInstanceID = nil
+        combat = false
+        local readPlayerAura = icon.GetAuraDataCached
+        function icon:GetAuraDataCached()
+            return { spellId = echoID, auraInstanceID = self.auraInstanceID, applications = hiddenValue }
+        end
+        local applicationText = "2"
+        function icon:GetApplicationsText() return applicationText end
+        icon.auraInstanceID = 306; icon:RefreshApplications()
+        applicationText = "3"; icon:RefreshApplications()
+        frame:OnEvent("UNIT_AURA", "player", {})
+        icon:RefreshApplications()
+        check("the CDM icon's public count works even when the direct player query returns no aura", shown == 5)
+        icon.GetAuraDataCached = readPlayerAura
+        icon.GetApplicationsText = nil
+        combat = true
+        live[1311703] = { applications = 3, auraInstanceID = 305 }
+        preset.enabled = false
+        icon.auraInstanceID = 304; icon:RefreshApplications()
+        check("the player can disable echo warnings", shown == 5)
+        local fallback = ns.AuraSoundFallback
+        local oldLog, oldDebug = fallback.Log, fallback.debugEnabled
+        local lines = {}
+        check("echo debug is off by default", not ns.SealEcho.IsProbing())
+        fallback.debugEnabled = true
+        fallback.Log = function(category, line) if category == "ECHO" then lines[#lines + 1] = line end end
+        combat = false
+        ns.SealEcho.HandleEvent("PLAYER_REGEN_DISABLED")
+        combat = true
+        frame:OnEvent("PLAYER_ENTERING_WORLD")
+        ns.AuraCDM.SampleStacks()
+        ns.SealEcho.TraceAuraUpdate({ updatedAuraInstanceIDs = { 302 } })
+        frame:OnEvent("UNIT_AURA", "player", { updatedAuraInstanceIDs = { 302 } })
+        combat = false
+        ns.SealEcho.HandleEvent("PLAYER_REGEN_ENABLED")
+        local savedFight = ns.SealEcho.GetLastFightTrace()
+        local trace = table.concat(savedFight and savedFight.lines or {}, "\n")
+        check("probe separates player counts, UNIT_AURA updates, and CDM counts",
+            trace:find("player 1311703 readable count=3", 1, true)
+            and trace:find("UNIT_AURA updatedAuraInstanceIDs 1", 1, true)
+            and trace:find("CDM aura 1328206 spell=1328206 count=3 instance=304 source=aura", 1, true))
+        check("the diagnostic does not re-enable disabled audio", shown == 5)
+        fallback.Log, fallback.debugEnabled = oldLog, oldDebug
+
+        live[1311703] = nil
+        local oldGroup, oldEnum = IsInGroup, Enum
+        local grouped = false
+        IsInGroup = function() return grouped end
+        Enum = { PlayerSwingType = { MainHand = 0 } }
+        preset.enabled = true
+        combat = false
+        ns.SealEcho.HandleEvent("PLAYER_REGEN_ENABLED")
+        combat = true
+        ns.SealEcho.HandleEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 20918)
+        local function swingAt(at, echo, hit, hidden)
+            now = at
+            ns.SealEcho.HandleEvent("PLAYER_SWING", 3)
+            now = at + 0.45
+            if hidden then ns.SealEcho.ObserveHiddenCDM({ 1311703, 1311704 }, echo) end
+            if hit then ns.SealEcho.HandleEvent("UNIT_COMBAT", "target", hit, "", 42, hit == "WOUND" and 1 or 0) end
+        end
+        swingAt(100, 1311703, "WOUND", true)
+        swingAt(103, 1311703, "DODGE", false)
+        swingAt(106, 1311703, "WOUND", true)
+        check("experimental echo excludes misses and stays silent at two", shown == 5)
+        swingAt(109, 1311703, "WOUND", true)
+        ns.SealEcho.ObserveHiddenCDM({ 1311703 }, 1311703)
+        ns.SealEcho.Observe(1311703, 3, 400)
+        check("experimental echo speaks once at third matched hit; exact confirmation does not repeat", shown == 6)
+        ns.SealEcho.HandleEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 20287)
+        swingAt(112, 1311704, "WOUND", true)
+        swingAt(115, 1311704, "WOUND", true)
+        check("first matched hit after switching starts the new seal at one", shown == 6)
+        swingAt(118, 1311704, "WOUND", true)
+        check("third hit for the new seal speaks", shown == 7)
+        grouped = true
+        check("experimental inference is disabled in groups", not ns.SealEcho.CanEstimate())
+        IsInGroup, Enum = oldGroup, oldEnum
+        ns.AuraPresets = oldPresets
+        ns.SealEcho = nil
+        UnitClass, UnitLevel, SlashCmdList, ns.showScreenText = savedClass, savedLevel, savedSlash, savedScreen
+        WoWraVoxDB = saved.db
+    end
+
+    -- Generic stack thresholds are per aura instance, silent on baseline, and only accept fresh CDM counts.
+    do
+        local oldDB, oldQueue, oldNow = WoWraVoxDB, ns._Aura.queueTTS, now
+        local messages = {}
+        ns._Aura.queueTTS = function(_, message) messages[#messages + 1] = message; return true, "queued" end
+        local rule = { id = "stack-threshold-test", name = "Stack threshold", enabled = true, spellIDs = { 90001 },
+            stackThresholdEnabled = true, stackThreshold = 3, stacksReachedEnabled = true,
+            stacksReachedMessage = "Three stacks", stacksReachedSoundEnabled = false,
+            alertCategory = "none", voiceID = 8, volume = 100, speechSpeed = 100, screenProfiles = {} }
+        WoWraVoxDB = { auras = { rule }, items = {}, skills = {}, settings = {} }
+        ns._Aura.resetStackStates()
+        now = 200
+        ns._Aura.observeStacks(90001, 3, 500, "player-aura", true)
+        ns._Aura.observeStacks(90001, nil, 500, "player-aura", false)
+        check("generic stacks: baseline at threshold and unknown count are silent", #messages == 0)
+        ns._Aura.observeStacks(90001, 2, 500, "player-aura", false)
+        ns._Aura.observeStacks(90001, 3, 500, "player-aura", false)
+        ns._Aura.observeStacks(90001, 3, 500, "cdm-display", false)
+        check("generic stacks: same-instance 2-to-3 speaks once", #messages == 1 and messages[1] == "Three stacks")
+
+        ns._Aura.resetStackStates()
+        now = 300
+        ns._Aura.observeStacks(90001, 2, 501, "cdm-display", true)
+        ns._Aura.observeStacks(90001, 3, 501, "player-aura", false)
+        check("generic stacks: a fresh CDM two ignores a newer raw three", #messages == 1)
+        ns._Aura.observeStacks(90001, 3, 501, "cdm-display", false)
+        ns._Aura.observeStacks(90001, 2, 501, "player-aura", false)
+        ns._Aura.observeStacks(90001, 3, 501, "player-aura", false)
+        check("generic stacks: CDM threshold speaks once and stale raw drop cannot rearm", #messages == 2)
+        now = now + 2
+        ns._Aura.observeStacks(90001, 2, 501, "player-aura", false)
+        ns._Aura.observeStacks(90001, 3, 501, "player-aura", false)
+        check("generic stacks: a readable drop rearms after CDM freshness expires", #messages == 3)
+
+        ns._Aura.resetStackStates()
+        ns._Aura.observeStacks(90001, 3, 502, "player-aura", true)
+        ns._Aura.observeStacks(90001, 3, 503, "player-aura", true)
+        ns._Aura.observeStacks(90001, 2, 503, "player-aura", false)
+        ns._Aura.observeStacks(90001, 3, 503, "player-aura", false)
+        check("generic stacks: replacement instance gets a silent baseline then rearms", #messages == 4)
+
+        ns._Aura.resetStackStates()
+        ns._Aura.observeStacks(90001, 3, 600, "cdm-display", true)
+        ns._Aura.clearStackSpell(90001) -- a confirmed absence also clears a CDM latch
+        ns._Aura.observeStacks(90001, 3, 600, "cdm-display", false)
+        check("generic stacks: confirmed absence resets the old three-stack latch", #messages == 4)
+        ns._Aura.observeStacks(90001, 2, 600, "cdm-display", false)
+        ns._Aura.observeStacks(90001, 3, 600, "cdm-display", false)
+        check("generic stacks: the next 2-to-3 after absence announces", #messages == 5)
+
+        ns._Aura.resetStackStates()
+        ns._Aura.observeStacks(90001, 2, 601, "cdm-display", true)
+        ns._Aura.observeStacks(90001, 2, 602, "cdm-display", true)
+        ns._Aura.clearStackSpell(90001)
+        ns._Aura.observeStacks(90001, 3, 601, "cdm-display", false)
+        check("generic stacks: spell removal clears every parallel instance", #messages == 5)
+        ns._Aura.observeStacks(90001, 2, 601, "cdm-display", false)
+        ns._Aura.observeStacks(90001, 3, 601, "cdm-display", false)
+        check("generic stacks: cleared parallel instance can rearm normally", #messages == 6)
+        ns._Aura.resetStackStates()
+        WoWraVoxDB, ns._Aura.queueTTS, now = oldDB, oldQueue, oldNow
+    end
+
     local function withIcon(cooldownID)
         local icon = newIcon(cooldownID)
         local ok, err = loadTooltip({ icon })
@@ -2745,6 +3079,7 @@ do
         -- Run ledger: one end (and one of each node) per run, however many sources report it. MOCKED sources and
         -- order; Blizzard's real event timing and the audible output are only checkable in game.
         do
+            ns.Log.Clear("end") -- the end trace is scoped to this block (it was a 60-entry ring before)
             local function countMatch(values, pattern)
                 local count = 0
                 for _, value in ipairs(values) do if value:match(pattern) then count = count + 1 end end
@@ -2774,7 +3109,13 @@ do
             check("run ledger: one end from AURA_TIMER, MARKER_TIMER and CDM_SIGNAL is announced once",
                 countMatch(spoken, "^expire") == 1 and countOf(tts, "Divine Purpose ended") == 1,
                 list(spoken) .. " / " .. list(tts))
-            local trace = WoWraVoxProfilesDB.endTrace or {}
+            -- The end trace is ns.Log's "end" stream; its texts, oldest first, as plain strings.
+            local function endTraceLines()
+                local lines = {}
+                for _, entry in ipairs(ns.Log.List("end")) do lines[#lines + 1] = entry.s end
+                return lines
+            end
+            local trace = endTraceLines()
             check("end trace: the emitted end records time, source, run and lateness against the exact end",
                 countMatch(trace, "^130050 emit expire 408459/408459 r%d+ AURA_TIMER d=%+50 s=%+0$") == 1, list(trace))
             check("end trace: each suppressed report names its source and reason",
@@ -2821,14 +3162,16 @@ do
             ns.markerTimerApi.emit("dp", DP_ALT, "m1", {})
             check("run ledger: the node of the refreshed run is announced again", countOf(tts, "Ninety") == 2, list(tts))
 
-            -- The trace is a ring of 60 short entries.
-            WoWraVoxProfilesDB.endTrace = nil
-            for _ = 1, 70 do ns.markerTimerApi.emit("dp", DP_ALT, "m1", {}) end
-            trace = WoWraVoxProfilesDB.endTrace
+            -- The trace is a list of at most 300 short entries, oldest first (the cap is 300).
+            ns.Log.Clear("end")
+            for _ = 1, 310 do ns.markerTimerApi.emit("dp", DP_ALT, "m1", {}) end
+            trace = endTraceLines()
             local longest = 0
-            for _, entry in ipairs(trace) do longest = math.max(longest, #entry) end
-            check("end trace: ring buffer keeps 60 entries", #trace == 60 and trace.n == 10 and longest < 100,
-                tostring(#trace) .. "/" .. tostring(trace.n) .. "/" .. tostring(longest))
+            for _, line in ipairs(trace) do longest = math.max(longest, #line) end
+            local entries = ns.Log.List("end")
+            check("end trace: list keeps the newest 300 entries, oldest first",
+                #trace == 300 and entries[1].t <= entries[#entries].t and longest < 100,
+                tostring(#trace) .. "/" .. tostring(longest))
             deferTimers = nil
         end
 
@@ -3042,13 +3385,13 @@ do
         deferTimers = {}
         now = 400
         local bar = newIcon(101)
-        bar.auraInstanceID, bar.isActive = 55, true
         local essential = { cooldownID = 101, cooldownDuration = 30, wasSetFromAura = false }
         function essential:RefreshData() end
         local plain = { cooldownID = 103, cooldownDuration = 1.5 }
         function plain:RefreshData() end
         EssentialCooldownViewer = newViewer({ essential, plain })
         loadTooltip(nil, { bar })
+        bar.auraInstanceID, bar.isActive = 55, true -- lit after the hook (a bar lit before it sends a baseline instead)
         essential.auraInstanceID, essential.wasSetFromAura = 55, true
         essential:RefreshData()
         bar:TriggerAuraAppliedAlert()
@@ -3201,6 +3544,97 @@ do
         hookCalls[late].TriggerAuraAppliedAlert == 1 and hookCalls[icon].TriggerAuraAppliedAlert == 1)
     late:TriggerAuraAppliedAlert()
     check("CDM hooks: the late frame signals", list(spoken) == "apply:408459@CDM_SIGNAL", list(spoken))
+
+    -- Blizzard_CooldownViewer loads after this file: hook again on ADDON_LOADED, else retry (10 x 1.5 s) and ask for the
+    -- addon once, out of combat. MOCKED: C_AddOns, the viewers (newViewer) and the event frame. NOT covered: the real load.
+    do
+        local priorEssential, priorUtility, priorAddOns = EssentialCooldownViewer, UtilityCooldownViewer, C_AddOns
+        local function showViewers(lit)
+            BuffIconCooldownViewer, BuffBarCooldownViewer = newViewer({ lit }), newViewer({})
+            EssentialCooldownViewer, UtilityCooldownViewer = newViewer({}), newViewer({})
+        end
+        local function batches()
+            local count = 0
+            while #timerCallbacks > 0 and count < 40 do runTimers(); count = count + 1 end
+            return count
+        end
+        local loadCalls, loaded, loadFn = 0, false, nil
+        C_AddOns = { IsAddOnLoaded = function() return loaded end,
+            LoadAddOn = function(name) loadCalls = loadCalls + 1; if loadFn then loadFn(name) end end }
+
+        -- (1) ADDON_LOADED of Blizzard_CooldownViewer hooks the viewers; other addons change nothing; no double hooks
+        setup(dpRule())
+        timerCallbacks = {}
+        local lateIcon = newIcon(101)
+        loadTooltip(nil, nil)
+        showViewers(lateIcon)
+        loaders[1].OnEvent(loaders[1], "ADDON_LOADED", "SomeOtherAddon")
+        check("CDM late load: another addon's ADDON_LOADED hooks nothing", hookCalls[lateIcon] == nil)
+        loaders[1].OnEvent(loaders[1], "ADDON_LOADED", "Blizzard_CooldownViewer")
+        check("CDM late load: ADDON_LOADED hooks a viewer that came after the file",
+            hookCalls[lateIcon] and hookCalls[lateIcon].TriggerAuraAppliedAlert == 1)
+        lateIcon:TriggerAuraAppliedAlert()
+        check("CDM late load: the late viewer's icon signals", list(spoken) == "apply:408459@CDM_SIGNAL", list(spoken))
+        loaders[1].OnEvent(loaders[1], "ADDON_LOADED", "Blizzard_CooldownViewer")
+        batches()
+        check("CDM late load: a second ADDON_LOADED hooks nothing twice", hookCalls[lateIcon].TriggerAuraAppliedAlert == 1
+            and hookCalls[BuffIconCooldownViewer.itemFramePool].Acquire == 1)
+        check("CDM late load: nothing is asked for when every viewer is there", loadCalls == 0)
+
+        -- (2) viewers never appear: 10 retries, then stop; LoadAddOn at most once and never in combat
+        setup(dpRule())
+        timerCallbacks, loadCalls, loaded, combat = {}, 0, false, false
+        EssentialCooldownViewer, UtilityCooldownViewer = nil, nil
+        loadTooltip(nil, nil)
+        combat = true
+        loaders[1].OnEvent(loaders[1], "PLAYER_ENTERING_WORLD")
+        local sawPending
+        for _ = 1, 6 do runTimers(); sawPending = #timerCallbacks > 0 end
+        check("CDM late load: no addon load request in combat", loadCalls == 0 and sawPending)
+        combat = false
+        local rest = batches()
+        check("CDM late load: the addon is requested once out of combat", loadCalls == 1, tostring(loadCalls))
+        check("CDM late load: the retry chain gives up after 10 retries", #timerCallbacks == 0 and rest + 6 == 11,
+            tostring(rest + 6))
+        loaders[1].OnEvent(loaders[1], "PLAYER_ENTERING_WORLD") -- a later zone change: a new retry budget, no new load request
+        batches()
+        check("CDM late load: the addon is never requested twice", loadCalls == 1, tostring(loadCalls))
+        -- an addon that is already loaded is not requested
+        setup(dpRule())
+        timerCallbacks, loadCalls, loaded, combat = {}, 0, true, false
+        loadTooltip(nil, nil)
+        loaders[1].OnEvent(loaders[1], "PLAYER_ENTERING_WORLD")
+        batches()
+        check("CDM late load: an already loaded addon is not requested", loadCalls == 0, tostring(loadCalls))
+        -- a failing LoadAddOn is contained
+        timerCallbacks, loadCalls, loaded, combat = {}, 0, false, false
+        loadFn = function() error("load failed") end
+        loadTooltip(nil, nil)
+        check("CDM late load: a throwing LoadAddOn is contained",
+            realPcall(function() loaders[1].OnEvent(loaders[1], "PLAYER_ENTERING_WORLD"); batches() end) and loadCalls == 1)
+
+        -- (3) the request itself brings the viewers (ADDON_LOADED fires inside LoadAddOn): hooked once, one chain only
+        setup(dpRule())
+        timerCallbacks, loadCalls, loaded, combat = {}, 0, false, false
+        EssentialCooldownViewer, UtilityCooldownViewer = nil, nil
+        local requested = newIcon(101)
+        loadTooltip(nil, nil)
+        loadFn = function()
+            loaded = true
+            showViewers(requested)
+            loaders[1].OnEvent(loaders[1], "ADDON_LOADED", "Blizzard_CooldownViewer")
+        end
+        loaders[1].OnEvent(loaders[1], "PLAYER_ENTERING_WORLD")
+        local count = batches()
+        check("CDM late load: the requested viewer is hooked once and the retries stop",
+            loadCalls == 1 and hookCalls[requested] and hookCalls[requested].TriggerAuraAppliedAlert == 1 and count <= 3,
+            tostring(loadCalls) .. "/" .. tostring(count))
+
+        loadFn, C_AddOns = nil, priorAddOns
+        EssentialCooldownViewer, UtilityCooldownViewer = priorEssential, priorUtility
+        timerCallbacks = {}
+    end
+
 
     -- readable aura: the normal path owns it, the icon adds nothing
     setup(dpRule(), true)

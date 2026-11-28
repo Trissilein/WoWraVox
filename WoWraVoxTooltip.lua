@@ -380,6 +380,136 @@ local function publicNumber(value)
 end
 
 local CDM_TIMING_VIEWERS = { "EssentialCooldownViewer", "UtilityCooldownViewer" }
+local CDM_BUFF_VIEWERS = { "BuffIconCooldownViewer", "BuffBarCooldownViewer" }
+local displayedStacks = setmetatable({}, { __mode = "k" })
+
+local function stackDisplayCount(value)
+    if publicNumber(value) then return value end
+    if (issecretvalue and issecretvalue(value)) or type(value) ~= "string" then return nil end
+    local text = value:match("^%s*(.-)%s*$")
+    if text == "" then return 0 end
+    return tonumber(text:match("(%d+)"))
+end
+
+local function sampleFrameStacks(frame, displayCount, displayStatus)
+    local recorder = ns.Recorder
+    local echo = ns.SealEcho
+    local learner = ns.AuraLearning
+    local probing = echo and echo.IsProbing and echo.IsProbing()
+    local learning = learner and learner.IsEnabled and learner.IsEnabled()
+    local stackTracking = ns._Aura and ns._Aura.hasStackRules and ns._Aura.hasStackRules()
+    if not ((recorder and recorder.IsRecording()) or (echo and echo.IsEnabled()) or probing or learning or stackTracking) then return end
+    if not (frame.GetAuraDataUnit and frame.GetAuraDataCached) then return end
+    local unit = frame:GetAuraDataUnit()
+    local candidates
+    if probing then
+        for _, id in ipairs(cdmSpellIDs(frame) or {}) do
+            if echo.Tracks(id) then
+                candidates = (candidates and candidates .. "/" or "") .. id
+            end
+        end
+        if candidates then
+            echo.Trace("CDM configured " .. candidates, (issecretvalue and issecretvalue(unit)) and "unit=hidden"
+                or "unit=" .. tostring(unit))
+            if displayStatus then echo.Trace("CDM counter " .. candidates, displayStatus) end
+        end
+    end
+    if (issecretvalue and issecretvalue(unit)) or unit ~= "player" then return end
+    local readOK, aura = pcall(frame.GetAuraDataCached, frame)
+    if not readOK or (issecretvalue and issecretvalue(aura))
+        or (type(aura) == "table" and issecrettable and issecrettable(aura)) then
+        aura = nil
+    end
+    local spellID = publicID(field(aura, "spellId"))
+    if not spellID and type(frame.GetAuraSpellID) == "function" then
+        local ok, id = pcall(frame.GetAuraSpellID, frame)
+        if ok then spellID = publicID(id) end
+    end
+    if not spellID and echo and type(frame.GetLinkedSpell) == "function" then
+        -- A shared CDM row can expose its active linked echo even when the aura ID is hidden.
+        local ok, id = pcall(frame.GetLinkedSpell, frame)
+        id = ok and publicID(id)
+        if id and echo.Tracks(id) then spellID = id end
+    end
+    if not spellID then
+        if displayStatus == "hidden" and echo and echo.ObserveHiddenCDM then
+            echo.ObserveHiddenCDM(cdmSpellIDs(frame))
+        end
+        if candidates then
+            echo.Trace("CDM aura " .. candidates, "spell=unknown display=" .. tostring(displayCount))
+        end
+        return
+    end
+    local auraInstanceID = publicID(field(aura, "auraInstanceID"))
+    local frameInstanceID = publicID(field(frame, "auraInstanceID"))
+    local instanceID = frameInstanceID or auraInstanceID
+    local auraMatchesFrame = not (auraInstanceID and frameInstanceID and auraInstanceID ~= frameInstanceID)
+    local auraCount = auraMatchesFrame and publicNumber(field(aura, "applications")) or nil
+    local count = displayCount or auraCount
+    local countSource = displayCount ~= nil and "cdm-display" or auraCount ~= nil and "aura" or "unknown"
+    if count == nil and instanceID and C_UnitAuras and C_UnitAuras.GetAuraApplicationDisplayCount then
+        local ok, value = pcall(C_UnitAuras.GetAuraApplicationDisplayCount, "player", instanceID, 1)
+        if ok and type(value) == "string" and not (issecretvalue and issecretvalue(value)) then
+            count = value == "" and 0 or tonumber(value)
+            if count ~= nil then countSource = "cdm-api-display" end
+        end
+    end
+    if count == nil and instanceID and type(frame.GetApplicationsText) == "function" then
+        local ok, value = pcall(frame.GetApplicationsText, frame)
+        if ok and not (issecretvalue and issecretvalue(value)) then
+            count = publicNumber(value)
+            if count == nil and type(value) == "string" then count = tonumber(value) end
+            if count ~= nil then countSource = "cdm-icon" end
+        end
+    end
+    local isEcho = echo and echo.Tracks(spellID)
+    local shown = displayedStacks[frame]
+    local now = GetTime and GetTime() or 0
+    if displayCount ~= nil then
+        displayedStacks[frame] = { spellID = spellID, instanceID = instanceID, count = displayCount, at = now }
+    elseif shown then
+        local sameAura = shown.spellID == spellID and shown.instanceID ~= nil and instanceID == shown.instanceID
+        if sameAura and now - shown.at <= 1 then
+            -- Cached aura data can lag the rendered CDM stack label by one update cycle.
+            count, countSource = shown.count, "cdm-display-cache"
+        else
+            displayedStacks[frame] = nil
+        end
+    end
+    if learning then learner.ObserveCDMStacks(spellID, count, countSource, instanceID) end
+    if probing and (isEcho or candidates) then
+        echo.Trace("CDM aura " .. (candidates or spellID), string.format("spell=%d count=%s instance=%s source=%s",
+            spellID, tostring(count), tostring(instanceID), countSource))
+    end
+    local observedCount, observedInstance = count, instanceID
+    if displayCount == nil and countSource == "aura" and (stackTracking or (isEcho and echo.IsEnabled())) then
+        local current, currentInstance, status = ns._Aura.readPlayerStacks(spellID)
+        if status == "readable" and currentInstance and instanceID == currentInstance then
+                observedCount, observedInstance = current, currentInstance
+                countSource = "player-aura"
+        end
+    end
+    if displayStatus == "hidden" and observedCount == nil and echo and echo.ObserveHiddenCDM then
+        echo.ObserveHiddenCDM(cdmSpellIDs(frame), spellID)
+    end
+    if recorder and type(recorder.ObserveStacks) == "function" then
+        recorder.ObserveStacks(spellID, observedCount, "cdm", isEcho and instanceID ~= nil, observedInstance, countSource)
+    elseif ns._Aura and ns._Aura.observeStacks then
+        ns._Aura.observeStacks(spellID, observedCount, observedInstance, countSource, false, false)
+    end
+end
+
+function ns.AuraCDM.SampleStacks()
+    for _, name in ipairs(CDM_BUFF_VIEWERS) do
+        local viewer = _G[name]
+        local pool = viewer and viewer.itemFramePool
+        if pool and type(pool.EnumerateActive) == "function" then
+            pcall(function()
+                for frame in pool:EnumerateActive() do pcall(sampleFrameStacks, frame) end
+            end)
+        end
+    end
+end
 
 local function frameAuraTiming(frame)
     local ok, instanceID, duration = pcall(function() return frame.auraInstanceID, frame.cooldownDuration end)
@@ -430,16 +560,31 @@ local lastCDMSignal = setmetatable({}, { __mode = "k" })
 local function signalCDMFrame(frame, active, source, refreshed)
     if active == nil then active = cdmFrameActive(frame) end
     local ids = cdmSpellIDs(frame)
+    local previous = lastCDMSignal[frame]
+    local auraSpellID
+    if type(frame.GetAuraSpellID) == "function" then
+        local ok, value = pcall(frame.GetAuraSpellID, frame)
+        if ok then auraSpellID = publicID(value) end
+    end
+    if not active and previous then
+        ids = previous.ids
+        auraSpellID = auraSpellID or previous.auraSpellID
+    end
+    if ns.AuraLearning then
+        local instanceID = frameAuraTiming(frame)
+        if not active and previous and not instanceID then instanceID = previous.instanceID end
+        pcall(ns.AuraLearning.ObserveCooldownManager, ids, active, source or "Cooldown Manager",
+            auraSpellID, instanceID)
+    end
     if ids and ns.SkillTracking and ns.SkillTracking.ObserveLearningCDM then
         pcall(ns.SkillTracking.ObserveLearningCDM, ids, active, source or "Cooldown Manager")
     end
     if active == nil then return end
     if ids and ns._Aura and ns._Aura.cdmSignal then
-        local previous = lastCDMSignal[frame]
-        if not active and previous then ids = previous.ids end
         local info = active and cdmFrameInfo(frame)
             or { instanceID = (frameAuraTiming(frame)) or previous and previous.instanceID }
-        lastCDMSignal[frame] = active and { ids = ids, instanceID = info.instanceID } or nil
+        info.auraSpellID = auraSpellID
+        lastCDMSignal[frame] = active and { ids = ids, instanceID = info.instanceID, auraSpellID = auraSpellID } or nil
         info.source = frame
         info.refresh = refreshed == true
         info.auraSignal = source == "aura-state" or source == "aura-baseline"
@@ -456,6 +601,27 @@ local CDM_STATE_HOOKS = {
 
 local hookedCDMFrames = setmetatable({}, { __mode = "k" })
 local hookedCDMPools = setmetatable({}, { __mode = "k" })
+local hookedApplicationsText = setmetatable({}, { __mode = "k" })
+
+local function hookApplicationsText(frame)
+    if not (frame and type(frame.GetApplicationsFontString) == "function" and hooksecurefunc) then return end
+    local ok, applications = pcall(frame.GetApplicationsFontString, frame)
+    if not (ok and applications and not hookedApplicationsText[applications]) then return end
+    hookedApplicationsText[applications] = true
+    -- Blizzard's displayed stack counter can be fresher than the cached aura data on a CDM icon.
+    pcall(hooksecurefunc, applications, "SetText", function(_, value)
+        local echo = ns.SealEcho
+        local probing = echo and echo.IsProbing and echo.IsProbing()
+        if not (probing or (echo and echo.IsEnabled())
+            or (ns.AuraLearning and ns.AuraLearning.IsEnabled and ns.AuraLearning.IsEnabled())) then return end
+        local count = stackDisplayCount(value)
+        local hidden = issecretvalue and issecretvalue(value)
+        local status = hidden and "hidden" or (probing and (count ~= nil and tostring(count) or "unreadable"))
+        if count ~= nil or probing or (hidden and echo and echo.CanEstimate and echo.CanEstimate()) then
+            pcall(sampleFrameStacks, frame, count, status)
+        end
+    end)
+end
 
 local function hookCDMFrame(frame)
     if not frame or hookedCDMFrames[frame] then return end
@@ -464,6 +630,8 @@ local function hookCDMFrame(frame)
     if ids and ns.SkillTracking and ns.SkillTracking.ObserveLearningCDM then
         pcall(ns.SkillTracking.ObserveLearningCDM, ids, cdmFrameActive(frame), "Cooldown Manager row")
     end
+    hookApplicationsText(frame)
+    if ns.AuraLearning then pcall(sampleFrameStacks, frame) end
     if type(frame.HookScript) == "function" then
         pcall(frame.HookScript, frame, "OnEnter", function(self)
             if not enabled() then return end
@@ -475,11 +643,17 @@ local function hookCDMFrame(frame)
         end)
     end
     if not hooksecurefunc then return end
+    if type(frame.RefreshApplications) == "function" then
+        pcall(hooksecurefunc, frame, "RefreshApplications", function(self) pcall(sampleFrameStacks, self) end)
+    end
     for _, hook in ipairs(CDM_STATE_HOOKS) do
         local method, active = hook[1], hook[2]
         local observedMethod = method
         if type(frame[method]) == "function" then
-            pcall(hooksecurefunc, frame, method, function(self) pcall(signalCDMFrame, self, active, observedMethod) end)
+            pcall(hooksecurefunc, frame, method, function(self)
+                pcall(sampleFrameStacks, self)
+                pcall(signalCDMFrame, self, active, observedMethod)
+            end)
         end
     end
 end
@@ -546,7 +720,14 @@ end
 -- OnAuraInstanceInfoCleared(auraSpellID, auraInstanceID) names the aura that just left the frame (its own fields are
 -- already cleared): that aura ends; the frame state is read afterwards as for every other hook.
 local function auraFrameCleared(frame, auraSpellID, auraInstanceID)
+    if ns.SealEcho and ns.SealEcho.ObserveRemoved then
+        pcall(ns.SealEcho.ObserveRemoved, publicNumber(auraInstanceID))
+    end
     if publicNumber(auraSpellID) and ns._Aura and ns._Aura.cdmSignal then
+        if ns.AuraLearning then
+            pcall(ns.AuraLearning.ObserveCooldownManager, { auraSpellID }, false, "aura-instance-cleared",
+                auraSpellID, auraInstanceID)
+        end
         pcall(ns._Aura.cdmSignal, { auraSpellID }, false, { source = frame, instanceID = publicNumber(auraInstanceID) })
     end
     auraFrameChanged(frame)
@@ -580,8 +761,7 @@ local function hookAuraViewer(name)
 end
 
 local function hookCDMViewers()
-    hookCDMViewer("BuffIconCooldownViewer")
-    hookCDMViewer("BuffBarCooldownViewer")
+    for _, name in ipairs(CDM_BUFF_VIEWERS) do hookCDMViewer(name) end
     for _, name in ipairs(CDM_TIMING_VIEWERS) do hookAuraViewer(name) end
 end
 
@@ -688,20 +868,71 @@ if SlashCmdList then
     SLASH_WOWRAVOXCDM1 = "/wvcdm"
     SlashCmdList.WOWRAVOXCDM = function()
         local lines = ns.AuraCDM.Probe()
-        -- also kept in the saved variables (written on /reload) so the full output can be read from the file
-        if type(WoWraVoxProfilesDB) == "table" then
-            WoWraVoxProfilesDB.cdmProbe = WoWraVoxProfilesDB.cdmProbe or {}
-            local run = { time = date and date("%H:%M:%S") or "?", lines = lines }
-            table.insert(WoWraVoxProfilesDB.cdmProbe, run)
-            while #WoWraVoxProfilesDB.cdmProbe > 4 do table.remove(WoWraVoxProfilesDB.cdmProbe, 1) end
+        -- also kept in the saved variables (ns.Log stream "cdmprobe", written on /reload) so the full output can be read from the file
+        if ns.Log then
+            ns.Log.SetCap("cdmprobe", 200)
+            ns.Log.Add("cdmprobe", "run " .. (date and date("%H:%M:%S") or "?"))
+            for i = 1, math.min(#lines, 60) do ns.Log.Add("cdmprobe", lines[i]) end
         end
         print("|cff66ccffWVX CDM|r " .. #lines .. " lines saved; /reload writes them to the file")
     end
 end
 
+-- Blizzard_CooldownViewer can load after this file: without a viewer no CDM signal ever arrives. Hook again when it
+-- loads; while a viewer is still missing, retry up to CDM_RETRY_MAX times and ask for the addon once (out of combat).
+local CDM_VIEWER_ADDON, CDM_RETRY_MAX, CDM_RETRY_DELAY = "Blizzard_CooldownViewer", 10, 1.5
+local CDM_ALL_VIEWERS = { "BuffIconCooldownViewer", "BuffBarCooldownViewer", "EssentialCooldownViewer", "UtilityCooldownViewer" }
+local cdmRetries, cdmRetryPending, cdmLoadAsked = 0, false, false
+
+local function cdmViewersMissing()
+    for _, name in ipairs(CDM_ALL_VIEWERS) do
+        local viewer = _G[name]
+        if not (viewer and viewer.itemFramePool) then return true end
+    end
+    return false
+end
+
+local function askForCDMViewerAddon()
+    if cdmLoadAsked or (InCombatLockdown and InCombatLockdown()) then return end
+    local isLoaded = C_AddOns and C_AddOns.IsAddOnLoaded or IsAddOnLoaded
+    local load = C_AddOns and C_AddOns.LoadAddOn
+    if type(load) ~= "function" then return end
+    if type(isLoaded) == "function" then
+        local ok, loaded = pcall(isLoaded, CDM_VIEWER_ADDON)
+        if ok and loaded then return end
+    end
+    cdmLoadAsked = true
+    pcall(load, CDM_VIEWER_ADDON)
+end
+
+local function retryCDMViewers()
+    cdmRetryPending = false
+    hookCDMViewers()
+    if not cdmViewersMissing() or cdmRetries >= CDM_RETRY_MAX then return end
+    cdmRetries = cdmRetries + 1
+    cdmRetryPending = true -- set before asking: the load fires ADDON_LOADED at once, which must not start a second chain
+    askForCDMViewerAddon()
+    if C_Timer and C_Timer.After then
+        C_Timer.After(CDM_RETRY_DELAY, retryCDMViewers)
+    else
+        cdmRetryPending = false
+    end
+end
+
+local function startCDMViewerRetry()
+    cdmRetries = 0
+    if cdmRetryPending then hookCDMViewers() return end
+    retryCDMViewers()
+end
+
 hookCDMViewers()
 local cdmLoader = CreateFrame("Frame")
 cdmLoader:RegisterEvent("PLAYER_ENTERING_WORLD")
-cdmLoader:SetScript("OnEvent", function()
-    if C_Timer and C_Timer.After then C_Timer.After(2, hookCDMViewers) end
+cdmLoader:RegisterEvent("ADDON_LOADED")
+cdmLoader:SetScript("OnEvent", function(_, event, loadedName)
+    if event == "ADDON_LOADED" then
+        if loadedName == CDM_VIEWER_ADDON then startCDMViewerRetry() end
+    elseif C_Timer and C_Timer.After then
+        C_Timer.After(2, startCDMViewerRetry)
+    end
 end)

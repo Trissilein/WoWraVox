@@ -479,9 +479,10 @@ do
     -- list row: selected state
     local row = newFrame({ w = 300, h = 64 })
     row.SetBackdrop = function(self, ...) log(self, "SetBackdrop", ...) end
-    row.bg, row.bottomEdge = newTexture(), newTexture()
+    row.bg, row.bottomEdge, row.topEdge = newTexture(), newTexture(), newTexture()
     Skin.Register(row, "listRow")
     check("listRow: backdrop cleared, addon fills hidden", row.last.SetBackdrop[1] == nil and row.count.SetBackdrop == 1 and not row.bg.shown and not row.bottomEdge.shown)
+    check("listRow: addon-made top edge hidden too (art draws all four edges)", not row.topEdge.shown)
     row:fire("OnEnter")
     Skin.SetState(row, "selected", true)
     row:fire("OnLeave")
@@ -526,6 +527,21 @@ do
     Skin.Register(line, "divider")
     check("texture widget (divider): hidden, nine drawn on its parent anchored to it",
         not line.shown and #parent.textures == 3 and parent.textures[1].all.SetPoint[1][2] == line)
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Spacing scale + face inset (WoWraVox.lua builds ns.Layout.* from these)
+-- ---------------------------------------------------------------------------------------------
+do
+    local scale = { [4] = true, [8] = true, [12] = true, [16] = true }
+    local onScale = true
+    for _, value in pairs(Skin.SPACE) do onScale = onScale and scale[value] == true end
+    check("spacing scale: tight/gap/wide/margin are 4/8/12/16", onScale and Skin.SPACE.tight == 4 and Skin.SPACE.gap == 8
+        and Skin.SPACE.wide == 12 and Skin.SPACE.margin == 16)
+    check("face inset: at least 4 px between outline and face", Skin.FACE_INSET >= 4)
+    -- tab fill starts OUTLINE_SELECTED + FACE_INSET inside the frame: the 2 px selected outline keeps >= 4 px of air
+    local fill = Skin.OUTLINE_SELECTED + Skin.FACE_INSET
+    check("tab fill inset leaves FACE_INSET px beyond the selected outline", fill - Skin.OUTLINE_SELECTED >= 4 and fill == 6)
 end
 
 -- ---------------------------------------------------------------------------------------------

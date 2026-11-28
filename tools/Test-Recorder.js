@@ -20,6 +20,7 @@ const program = [
   "local addonNamespace = {}",
   "local ns = addonNamespace",
   "SlashCmdList = {}", // exists before the addon files load, as in the client
+  "CreateFrame = function() local frame = { scripts = {}, events = {} } function frame:RegisterEvent(name) self.events[name] = true end function frame:RegisterUnitEvent(name) self.events[name] = true end function frame:UnregisterEvent(name) self.events[name] = nil end function frame:SetScript(name, callback) self.scripts[name] = callback end return frame end",
   "do", load("Locales/enUS.lua"), "end",
   "do", load("Locales/deDE.lua"), "end",
   "do", load("Recorder.lua"), "end",

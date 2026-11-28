@@ -151,6 +151,15 @@ check("before-expire uses independent TTS, sound, and screen fields", warningDec
     and warningDecision.media.play and warningDecision.screen.show
     and warningDecision.screen.text == "Ending soon")
 
+local stacksReached = output.Decide(rule({ stacksReachedEnabled = true, stacksReachedMessage = "Three stacks",
+    stacksReachedSoundEnabled = true, stacksReachedSoundKitID = 2468, stacksReachedSoundChannel = "SFX",
+    screenProfiles = { stacksReached = { enabled = true, text = "Three stacks" } } }), "stacksReached",
+    { spellID = 113, native = native })
+check("stacks-reached uses its own TTS, sound, and screen fields", stacksReached.valid
+    and stacksReached.eventKey == "stacksReached" and stacksReached.tts.play and stacksReached.media.play
+    and stacksReached.screen.show and stacksReached.screen.text == "Three stacks"
+    and output.FieldsFor("stacksReached").message == "stacksReachedMessage")
+
 -- Per-effect cues (rule.categoryByAuraID): ns._Aura.cueFor decides the application category of one trigger.
 ns._Aura = {
     cueFor = function(r, spellID)

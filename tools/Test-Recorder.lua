@@ -205,6 +205,27 @@ ns._Aura.cdmSignal({ 4242 }, true)
 check("CDM signal resolves the fresh hidden placeholder", #rec.entries == before and pending.spellID == 4242
     and pending.source == "cdm" and entry("aura", 4242) == pending)
 
+local applications = 2
+C_UnitAuras = { GetAuraDataByAuraInstanceID = function(unit, id)
+    if unit == "player" and id == 75 then return { spellId = 1311703, applications = applications } end
+end }
+auraEvent({ updatedAuraInstanceIDs = { 75, SECRET } })
+local echo = entry("aura", 1311703)
+check("updated aura instance records an echo that was already active", echo and echo.count == 2)
+applications = 3
+auraEvent({ updatedAuraInstanceIDs = { 75 } })
+applications = SECRET
+auraEvent({ updatedAuraInstanceIDs = { 75 } })
+applications = 1
+auraEvent({ updatedAuraInstanceIDs = { 75 } })
+check("recorder retains the highest confirmed count without duplicating the row", entry("aura", 1311703) == echo and echo.count == 3)
+Recorder.ObserveStacks(1311705, nil, "cdm", true)
+local hiddenEcho = entry("aura", 1311705)
+check("CDM-identified echo can have a hidden count", hiddenEcho and hiddenEcho.hidden and hiddenEcho.count == nil)
+Recorder.ObserveStacks(1311705, 3, "cdm")
+check("CDM gives the same echo row its readable count", entry("aura", 1311705) == hiddenEcho and hiddenEcho.count == 3)
+C_UnitAuras = nil
+
 -- Cooldown starts
 spells[20473].cd = { startTime = clock, duration = 12, isEnabled = true, isOnGCD = false }
 cast(20473, nextGUID())
@@ -272,11 +293,12 @@ auraEvent({ addedAuras = { { spellId = 9001, name = "Stacky", icon = 9, applicat
 auraEvent({ addedAuras = { { spellId = SECRET } } })
 check("show while recording is refused", Recorder.Show() == false and lastChat():find("Still recording", 1, true))
 local originalAfterStop = ns._Aura.cdmSignal
-SlashCmdList.WOWRAVOXREC("")
+x.mini.stop:Click()
 local win = x.win
 check("stop ends the recording and keeps the result", not Recorder.IsRecording() and Recorder.last == rec and rec.stoppedAt)
-check("events and CDM wrapper are gone", next(Recorder.frame.events) == nil and ns._Aura.cdmSignal == originalCDM
-    and originalAfterStop ~= originalCDM)
+check("recording event is gone while passive aura observation stays registered",
+    Recorder.frame.events.SPELL_UPDATE_COOLDOWN == nil and Recorder.frame.events.UNIT_AURA == true
+    and ns._Aura.cdmSignal == originalCDM and originalAfterStop ~= originalCDM)
 check("small window hidden, large window shown", not x.mini.shown and win.shown)
 check("large window is clickable and closes with Escape", win.mouse == true and UISpecialFrames[1] == "WoWraVoxRecorderWindow")
 check("one row per entry", shownRows(win) == #rec.entries and #rec.entries == 6, #rec.entries)

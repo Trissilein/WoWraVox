@@ -1,7 +1,7 @@
 local _, ns = ...
 
 -- Session recorder (/wvrec). Independent of every rule: while it runs it notes the player's own casts, new auras and
--- cooldown starts. A tiny click-through window shows "Recording" plus the last few icons; after the stop one large
+-- cooldown starts. A tiny window shows "Recording", a Stop button and the last few icons; after the stop one large
 -- window lists everything, and a selection can go into an aura group (ns.RecorderHost, implemented by WoWraVox.lua).
 -- Event driven only (no OnUpdate). Helpers live in Recorder.x because of the 200-locals limit of a main chunk.
 
@@ -173,7 +173,7 @@ function x.record(rec, kind, spellID, info)
     if entry then
         entry.seen = entry.seen + 1
         entry.lastAt = now - rec.startedAt
-        if info.count ~= nil then entry.count = info.count end
+        if info.count ~= nil then entry.count = math.max(entry.count or 0, info.count) end
         if info.duration ~= nil then entry.duration = info.duration end
         if not info.hidden then entry.hidden = false end
     else
@@ -245,9 +245,22 @@ function x.sampleCooldown(rec, spellID)
     if isNew then x.record(rec, "cooldown", spellID, { duration = cooldown.duration }) end
 end
 
-function x.addAura(rec, aura)
-    local now = GetTime()
+function x.addAura(rec, aura, source, instanceID)
+    source = source or "unit-aura-added"
+    local learner = ns.AuraLearning
+    if learner and learner.ObserveAura then pcall(learner.ObserveAura, aura, source, "UNIT_AURA", instanceID) end
     local spellID, idOK = x.field(aura, "spellId")
+    local count = x.field(aura, "applications")
+    instanceID = instanceID or x.field(aura, "auraInstanceID")
+    if source == "unit-aura-updated" then
+        if idOK and x.publicInteger(spellID) then Recorder.ObserveStacks(spellID, count, "UNIT_AURA", false, instanceID) end
+        return
+    end
+    if idOK and x.publicInteger(spellID) and ns._Aura and ns._Aura.observeStacks then
+        pcall(ns._Aura.observeStacks, spellID, count, instanceID, source, false, false)
+    end
+    if not rec then return end
+    local now = GetTime()
     if not (idOK and x.publicInteger(spellID)) then
         local relatedCast
         if rec.lastCast and now - rec.lastCast.at <= 1 then relatedCast = rec.lastCast.spellID end
@@ -260,8 +273,10 @@ function x.addAura(rec, aura)
     if type(name) == "string" and name ~= "" then info.name = name end
     local icon = x.field(aura, "icon")
     if x.isIcon(icon) then info.icon = icon end
-    local count = x.field(aura, "applications")
     if x.safeNumber(count) and count >= 0 then info.count = count end
+    if ns.SealEcho and ns.SealEcho.Trace and ns.SealEcho.Tracks(spellID) then
+        ns.SealEcho.Trace("Recorder added " .. spellID, "count=" .. tostring(info.count))
+    end
     local duration = x.field(aura, "duration")
     if x.safeNumber(duration) and duration > 0 then info.duration = duration end
     x.record(rec, "aura", spellID, info)
@@ -269,11 +284,66 @@ end
 
 function x.onAura(rec, unit, updateInfo)
     if x.isSecret(unit) or unit ~= "player" then return end
+    local learner = ns.AuraLearning
+    if learner and learner.BeginAuraUpdate then
+        local ok, fullUpdate = pcall(learner.BeginAuraUpdate, updateInfo)
+        if ok and fullUpdate then return end
+    end
+    if ns.SealEcho and ns.SealEcho.TraceAuraUpdate then pcall(ns.SealEcho.TraceAuraUpdate, updateInfo) end
     local fullUpdate = x.field(updateInfo, "isFullUpdate")
     if fullUpdate == true then return end -- zone change / reload: nothing new happened
     local added, addedOK = x.field(updateInfo, "addedAuras")
-    if not (addedOK and type(added) == "table") then return end
-    for _, aura in ipairs(added) do pcall(x.addAura, rec, aura) end
+    if addedOK and type(added) == "table" then
+        for _, aura in ipairs(added) do pcall(x.addAura, rec, aura, "unit-aura-added") end
+    elseif not addedOK and learner then
+        pcall(learner.ObserveUnknownUpdate, "unit-aura-added-list-unreadable", "UNIT_AURA")
+    end
+    local updated, updatedOK = x.field(updateInfo, "updatedAuraInstanceIDs")
+    local read = C_UnitAuras and C_UnitAuras.GetAuraDataByAuraInstanceID
+    if updatedOK and type(updated) == "table" and not (issecrettable and issecrettable(updated)) then
+        for _, instanceID in ipairs(updated) do
+            if x.publicInteger(instanceID) and read then
+                local ok, aura = pcall(read, "player", instanceID)
+                if ok and aura then
+                    pcall(x.addAura, rec, aura, "unit-aura-updated", instanceID)
+                elseif learner then
+                    pcall(learner.ObserveUnknownUpdate, "unit-aura-updated-query-unreadable", "UNIT_AURA")
+                end
+            elseif learner then
+                pcall(learner.ObserveUnknownUpdate, "unit-aura-updated-instance-unreadable", "UNIT_AURA")
+            end
+        end
+    elseif not updatedOK and learner then
+        pcall(learner.ObserveUnknownUpdate, "unit-aura-updated-list-unreadable", "UNIT_AURA")
+    end
+    local removed, removedOK = x.field(updateInfo, "removedAuraInstanceIDs")
+    if removedOK and type(removed) == "table" and not (issecrettable and issecrettable(removed)) then
+        for _, instanceID in ipairs(removed) do
+            if learner then pcall(learner.ObserveRemoved, instanceID, "UNIT_AURA") end
+            if ns.SealEcho and ns.SealEcho.ObserveRemoved then pcall(ns.SealEcho.ObserveRemoved, instanceID) end
+        end
+    elseif not removedOK and learner then
+        pcall(learner.ObserveUnknownUpdate, "unit-aura-removed-list-unreadable", "UNIT_AURA")
+    end
+end
+
+function Recorder.ObserveStacks(spellID, count, source, recordWithoutCount, instanceID, stackSource)
+    if not x.publicInteger(spellID) then return end
+    local echoCount = x.safeNumber(count) and count >= 0 and count == math.floor(count) and count or nil
+    if ns._Aura and ns._Aura.observeStacks then
+        pcall(ns._Aura.observeStacks, spellID, echoCount, instanceID, stackSource or source, false, false)
+    end
+    local rec = Recorder.current
+    if not rec then return end
+    count = x.publicInteger(count) and count or nil
+    if not count and not recordWithoutCount then return end
+    local entry = rec.byKey["aura:" .. spellID]
+    if entry then
+        if count then entry.count = math.max(entry.count or 0, count) end
+        if source == "UNIT_AURA" then entry.hidden = false end
+        return
+    end
+    x.record(rec, "aura", spellID, { count = count, source = source, hidden = source == "cdm" })
 end
 
 -- The Cooldown Manager icon lights up even while the aura behind it is hidden: ns._Aura.cdmSignal (called from
@@ -328,11 +398,12 @@ function x.unhookCDM(rec)
 end
 
 function x.dispatch(event, ...)
+    if ns.AuraLearning and ns.AuraLearning.HandleEvent then pcall(ns.AuraLearning.HandleEvent, event, ...) end
+    if ns.SealEcho and ns.SealEcho.HandleEvent then pcall(ns.SealEcho.HandleEvent, event, ...) end
     local rec = Recorder.current
-    if not rec then return end
-    if event == "UNIT_SPELLCAST_SUCCEEDED" then x.onCast(rec, ...)
-    elseif event == "UNIT_AURA" then x.onAura(rec, ...)
-    elseif event == "SPELL_UPDATE_COOLDOWN" then x.onCooldownEvent(rec, ...)
+    if event == "UNIT_AURA" then x.onAura(rec, ...)
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" and rec then x.onCast(rec, ...)
+    elseif event == "SPELL_UPDATE_COOLDOWN" and rec then x.onCooldownEvent(rec, ...)
     end
 end
 
@@ -345,31 +416,42 @@ function x.onEvent(_, event, ...)
     end
 end
 
-function x.registerEvents()
+function x.registerEvents(recording)
     if not Recorder.frame then
         Recorder.frame = CreateFrame("Frame")
         Recorder.frame:SetScript("OnEvent", x.onEvent)
     end
     local frame = Recorder.frame
-    if frame.RegisterUnitEvent then
-        frame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
-        frame:RegisterUnitEvent("UNIT_AURA", "player")
-    else
-        frame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
-        frame:RegisterEvent("UNIT_AURA")
+    if not x.passiveEventsRegistered then
+        if frame.RegisterUnitEvent then
+            frame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+            frame:RegisterUnitEvent("UNIT_AURA", "player")
+        else
+            frame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+            frame:RegisterEvent("UNIT_AURA")
+        end
+        frame:RegisterEvent("PLAYER_LOGIN")
+        frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+        frame:RegisterEvent("PLAYER_REGEN_DISABLED")
+        frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+        frame:RegisterEvent("PLAYER_LEVEL_UP")
+        x.passiveEventsRegistered = true
     end
-    frame:RegisterEvent("SPELL_UPDATE_COOLDOWN")
+    if recording and not x.cooldownEventRegistered then
+        frame:RegisterEvent("SPELL_UPDATE_COOLDOWN")
+        x.cooldownEventRegistered = true
+    end
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- Small window (click-through)
+-- Small window (only the Stop button handles clicks)
 
 function x.createMini()
     if x.mini then return x.mini end
     if not (CreateFrame and UIParent) then return nil end
     local size = Recorder.ringSize
     local frame = CreateFrame("Frame", "WoWraVoxRecorderMini", UIParent, "BackdropTemplate")
-    frame:SetSize(12 + size * 22, 46)
+    frame:SetSize(math.max(12 + size * 22, 220), 46)
     frame:SetPoint("LEFT", UIParent, "LEFT", 4, -120)
     frame:SetFrameStrata("MEDIUM")
     frame:EnableMouse(false)
@@ -382,6 +464,12 @@ function x.createMini()
     frame.dot:SetColorTexture(0.95, 0.12, 0.12, 1)
     frame.label = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     frame.label:SetPoint("LEFT", frame.dot, "RIGHT", 5, 0)
+    frame.stop = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    frame.stop:SetSize(60, 20)
+    frame.stop:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -4, -3)
+    frame.stop:SetText(x.L("Stop"))
+    frame.stop:EnableMouse(true)
+    frame.stop:SetScript("OnClick", function() Recorder.Stop() end)
     frame.icons = {}
     for index = 1, size do
         local icon = frame:CreateTexture(nil, "ARTWORK")
@@ -829,6 +917,12 @@ function Recorder.IsRecording()
     return Recorder.current ~= nil
 end
 
+local function notifyStateChanged()
+    if type(Recorder.onStateChanged) == "function" then
+        pcall(Recorder.onStateChanged, Recorder.current ~= nil)
+    end
+end
+
 function Recorder.Start()
     if Recorder.current then return false end
     Recorder.last = nil -- the previous result is dropped only now
@@ -839,8 +933,10 @@ function Recorder.Start()
     end
     local rec = x.newRecording()
     Recorder.current = rec
-    x.registerEvents()
+    notifyStateChanged()
+    x.registerEvents(true)
     x.hookCDM(rec)
+    if ns.AuraCDM and ns.AuraCDM.SampleStacks then ns.AuraCDM.SampleStacks() end
     x.showMini(rec)
     x.say(x.L("Recording started. Play normally; /wvrec stops it."))
     return true
@@ -850,8 +946,12 @@ function Recorder.Stop()
     local rec = Recorder.current
     if not rec then return false end
     Recorder.current = nil
+    notifyStateChanged()
     rec.stoppedAt = GetTime()
-    if Recorder.frame then Recorder.frame:UnregisterAllEvents() end
+    if Recorder.frame and x.cooldownEventRegistered then
+        Recorder.frame:UnregisterEvent("SPELL_UPDATE_COOLDOWN")
+        x.cooldownEventRegistered = false
+    end
     x.unhookCDM(rec)
     x.hideMini()
     Recorder.last = rec
@@ -887,3 +987,5 @@ end
 
 SLASH_WOWRAVOXREC1 = "/wvrec"
 if type(SlashCmdList) == "table" then SlashCmdList.WOWRAVOXREC = Recorder.Command end
+
+x.registerEvents(false)

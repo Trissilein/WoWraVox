@@ -253,8 +253,9 @@ function tracking.OnDurationCooldownDone(self)
     end
     self.watchState = nil
     self.watchGeneration = nil
-    local cooldown, cooldownOK = readCooldown(rule.spellID)
-    local charges, chargesOK = readCharges(rule.spellID)
+    local observedSpellID = state.castSpellID or rule.spellID
+    local cooldown, cooldownOK = readCooldown(observedSpellID)
+    local charges, chargesOK = readCharges(observedSpellID)
     if isActiveRule(rule) and rule.triggerType == "chargeGained" then
         if chargesOK and charges and charges.available then
             -- Readable: fires only on a real increase, so a parallel SPELL_UPDATE_CHARGES cannot double it.
@@ -270,6 +271,11 @@ function tracking.OnDurationCooldownDone(self)
     end
     if not isActiveRule(rule) or not readyTrigger(rule) then
         addDebug(rule, "OnCooldownDone", "duration-callback-rule-inactive", cooldown, charges)
+        return
+    end
+    if state.castEstimate and (GetTime() - state.castEstimate < 0.25
+        or not cooldownOK and GetTime() < state.cooldownEnd - 0.25) then
+        addDebug(rule, "OnCooldownDone", "cast-watch-finished-before-expected-end")
         return
     end
     if cooldownOK and cooldown.isEnabled == false then
@@ -307,6 +313,7 @@ function tracking.OnDurationCooldownDone(self)
     end
     state.cooldownActive = false
     state.cooldownEnd = nil
+    state.castEstimate = nil
     invalidateReadyTimer(state)
     cycle(rule, nil)
     if not state.notified then
@@ -352,7 +359,8 @@ local function shouldWatchCooldown(rule, state, event, cooldown, cooldownOK, cha
     end
     -- Charge recovery itself proves a pending first usable transition. It can
     -- remain readable while the spell cooldown snapshot is secret or global.
-    return chargesOK and charges and charges.available and charges.current == 0
+    return state.castEstimate and GetTime() < state.cooldownEnd
+        or chargesOK and charges and charges.available and charges.current == 0
 end
 
 refreshDurationWatch = function(rule, state, event, cooldown, cooldownOK, charges, chargesOK)
@@ -381,7 +389,7 @@ refreshDurationWatch = function(rule, state, event, cooldown, cooldownOK, charge
         addDebug(rule, event, "duration-api-unavailable")
         return
     end
-    local ok, duration = pcall(durationAPI, rule.spellID, not chargeRecovery)
+    local ok, duration = pcall(durationAPI, state.castSpellID or rule.spellID, not chargeRecovery)
     if not ok then
         clearDurationWatch(rule, state)
         addDebug(rule, event, "duration-query-unavailable")
@@ -476,6 +484,8 @@ local function processCooldownSnapshot(rule, event, state, cooldown, cooldownOK,
     end
 
     local active = isActiveCooldown(cooldown, now)
+    if state.castEstimate and not active and now - state.castEstimate < 0.25 then return end
+    state.castEstimate = nil
     local baseline = event == "BASELINE" or not state.initialized or state.cooldownActive == nil
     if baseline then
         state.cooldownActive = active
@@ -544,8 +554,9 @@ function tracking.CheckRule(rule, event, expectedState, expectedEnd)
     end
 
     local eventName = event or "BASELINE"
-    local charges, chargesOK = readCharges(rule.spellID)
-    local cooldown, cooldownOK = readCooldown(rule.spellID)
+    local observedSpellID = state.castSpellID or rule.spellID
+    local charges, chargesOK = readCharges(observedSpellID)
+    local cooldown, cooldownOK = readCooldown(observedSpellID)
     if not cooldownOK or not chargesOK then
         local unavailable = {}
         if not cooldownOK then table.insert(unavailable, "cooldown") end
@@ -584,8 +595,35 @@ function tracking.OnCast(spellID, castGUID, rules)
                 tracking.states[rule] = state
                 if castGUID == nil or state.lastCastGUID ~= castGUID then
                     state.lastCastGUID = castGUID
-                    local cooldown, cooldownOK = readCooldown(rule.spellID)
-                    local charges, chargesOK = readCharges(rule.spellID)
+                    state.castSpellID = spellID
+                    local cooldown, cooldownOK = readCooldown(spellID)
+                    local charges, chargesOK = readCharges(spellID)
+                    local castDuration = ns.foreverCastCooldowns and ns.foreverCastCooldowns[spellID]
+                    local now = GetTime()
+                    if rule.triggerType == "cooldown" and castDuration
+                        and (not state.cooldownActive or state.castEstimate and now - state.castEstimate > 0.25)
+                        and (not cooldownOK or cooldown.isEnabled and
+                            (not isActiveCooldown(cooldown, now) or matchesGlobalCooldown(cooldown, "SPELL_UPDATE_COOLDOWN")))
+                        and not (chargesOK and charges and charges.available) then
+                        local learned = ns.learnedCooldowns and ns.learnedCooldowns()
+                        local duration = learned and learned[spellID]
+                        if not safeNumber(duration) or duration <= 0 then duration = castDuration end
+                        state.cooldownActive, state.initialized, state.notified = true, true, false
+                        state.cooldownEnd, state.castEstimate = now + duration, now
+                        cycle(rule, now, duration)
+                        scheduleReady(rule, state)
+                        fire(rule, "UNIT_SPELLCAST_SUCCEEDED", "onCooldown", cooldown, charges)
+                        -- Spell cooldown data can lag behind the successful cast by a frame.
+                        C_Timer.After(0.15, function()
+                            if tracking.states[rule] == state and state.castEstimate == now then
+                                tracking.CheckRule(rule, "CAST_COOLDOWN")
+                            end
+                        end)
+                    elseif rule.triggerType == "cooldown" and castDuration and cooldownOK
+                        and isActiveCooldown(cooldown, now) and not matchesGlobalCooldown(cooldown, "SPELL_UPDATE_COOLDOWN") then
+                        processCooldownSnapshot(rule, "UNIT_SPELLCAST_SUCCEEDED", state, cooldown, true, charges, now)
+                        state.initialized = true
+                    end
                     if readyTrigger(rule) or rule.triggerType == "chargeGained" then
                         refreshDurationWatch(rule, state, "UNIT_SPELLCAST_SUCCEEDED",
                             cooldown, cooldownOK, charges, chargesOK)
@@ -605,11 +643,14 @@ function tracking.OnCast(spellID, castGUID, rules)
     tracking.ObserveLearningCast(spellID, castGUID)
 end
 
-function tracking.SetDebugEnabled(enabled)
+function tracking.SetDebugEnabled(enabled, silent)
     tracking.debugEnabled = enabled == true
+    if type(WoWraVoxProfilesDB) == "table" then
+        WoWraVoxProfilesDB.debugEnabled = tracking.debugEnabled
+    end
     if ns.AuraSoundFallback then ns.AuraSoundFallback.SetDebugEnabled(tracking.debugEnabled) end
     if tracking.debugEnabled then wipe(tracking.inactiveRules) end
-    if DEFAULT_CHAT_FRAME then
+    if not silent and DEFAULT_CHAT_FRAME then
         DEFAULT_CHAT_FRAME:AddMessage("|cffd8b65aWoWraVox:|r " .. text(tracking.debugEnabled and "Spell and aura debug enabled." or "Spell debug disabled."))
     end
 end
@@ -673,7 +714,15 @@ function tracking.ShowDebug()
     local frame = tracking.CreateDebugWindow()
     frame.title:SetText(text("Combat debug log"))
     frame.hint:SetText(text("Click Select all, then press Ctrl+C to copy."))
-    local lines = ns.AuraSoundFallback and ns.AuraSoundFallback.GetLogLines() or tracking.debugLog
+    local source = ns.AuraSoundFallback and ns.AuraSoundFallback.GetLogLines() or tracking.debugLog
+    local lines = {}
+    for _, line in ipairs(source or {}) do lines[#lines + 1] = line end
+    local fight = ns.SealEcho and ns.SealEcho.GetLastFightTrace and ns.SealEcho.GetLastFightTrace()
+    if type(fight) == "table" and type(fight.lines) == "table" and #fight.lines > 0 then
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = "Last Echo fight trace (" .. tostring(fight.time or "unknown time") .. "):"
+        for _, line in ipairs(fight.lines) do lines[#lines + 1] = line end
+    end
     frame.edit:SetText(#lines > 0 and table.concat(lines, "\n") or text("No combat debug entries yet. Enable logging, then reproduce the issue."))
     frame.edit:SetHeight(math.max(360, #lines * 16))
     frame.edit:SetCursorPosition(0)

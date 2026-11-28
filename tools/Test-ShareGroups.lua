@@ -70,8 +70,9 @@ local realEncoding = {
 C_EncodingUtil = realEncoding
 
 -- Export text for a payload built by hand, bypassing Export's checks (what a hostile sender would send).
-local function craft(group, class)
-    return "WVX1:" .. encode({ v = 1, kind = "aura-group", class = class, group = group })
+local function craft(group, class, version)
+    version = version or 1
+    return "WVX" .. version .. ":" .. encode({ v = version, kind = "aura-group", class = class, group = group })
 end
 
 local playerClass = "MAGE"
@@ -135,6 +136,143 @@ end
 check("not exported: screen font, size, colour, anchor", group.screenProfiles.apply.font == nil
     and group.screenProfiles.apply.size == nil and group.screenProfiles.apply.color == nil
     and group.screenProfiles.apply.anchor == nil)
+
+-- Default stack controls preserve prior wire versions; configured stack event uses WVX3.
+do
+    local baselineOK, baselineText = Share.Export(sampleRule())
+    local baselinePayload = store[baselineText:sub(6)]
+    local defaults = sampleRule()
+    defaults.stackThresholdEnabled = false
+    defaults.stackThreshold = 3
+    defaults.stacksReachedEnabled = false
+    defaults.stacksReachedMessage = ""
+    defaults.stacksReachedSoundEnabled = false
+    defaults.stacksReachedSoundKitID = 8959
+    defaults.stacksReachedSoundMediaName = ""
+    defaults.stacksReachedSoundChannel = "Master"
+    defaults.screenProfiles.stacksReached = { enabled = false, text = "", iconEnabled = false, iconMode = "spell" }
+    local defaultsOK, defaultsText = Share.Export(defaults)
+    local defaultsPayload = store[defaultsText:sub(6)]
+    check("default disabled stack controls keep WVX1 and old group shape", baselineOK and defaultsOK
+        and baselineText:sub(1, 5) == "WVX1:" and defaultsText:sub(1, 5) == "WVX1:"
+        and sameTable(defaultsPayload.group, baselinePayload.group)
+        and defaultsPayload.group.stackThreshold == nil and defaultsPayload.group.screenProfiles.stacksReached == nil)
+
+    local stackRule = sampleRule()
+    stackRule.stackThresholdEnabled = true
+    stackRule.stackThreshold = 5
+    stackRule.stacksReachedEnabled = true
+    stackRule.stacksReachedMessage = "Ready at five"
+    stackRule.stacksReachedSoundEnabled = true
+    stackRule.stacksReachedSoundKitID = 8959
+    stackRule.stacksReachedSoundMediaName = "stack.ogg"
+    stackRule.stacksReachedSoundChannel = "SFX"
+    stackRule.screenProfiles.stacksReached = {
+        enabled = true, text = "Shield ready", iconEnabled = true, iconMode = "fixed", iconTexture = 136120,
+        font = "Local font", size = 99, color = { r = 0, g = 0, b = 0 },
+    }
+    stackRule.echoExperimental = true
+    stackRule.presetID = "private-preset"
+    local stackOK, stackText = Share.Export(stackRule)
+    local stackPayload = store[stackText:sub(6)]
+    check("configured stack event exports as WVX3", stackOK and stackText:sub(1, 5) == "WVX3:" and stackPayload.v == 3)
+    local stackData = stackPayload.group
+    check("WVX3 stack fields are flat and standard", stackData.stackThresholdEnabled == true and stackData.stackThreshold == 5
+        and stackData.stacksReachedEnabled == true and stackData.stacksReachedMessage == "Ready at five"
+        and stackData.stacksReachedSoundEnabled == true and stackData.stacksReachedSoundKitID == 8959
+        and stackData.stacksReachedSoundMediaName == "stack.ogg" and stackData.stacksReachedSoundChannel == "SFX"
+        and stackData.stacksReached == nil)
+    check("WVX3 screen profile keeps icon and text only", sameTable(stackData.screenProfiles.stacksReached,
+        { enabled = true, text = "Shield ready", iconEnabled = true, iconMode = "fixed", iconTexture = 136120 }))
+    check("stack export omits personal and experimental fields", stackData.echoExperimental == nil and stackData.presetID == nil
+        and stackData.voiceID == nil)
+
+    local stackParsed, stackGroup, stackMeta = Share.Parse(stackText)
+    local stackImported = Share.ToRule(stackGroup, stackMeta)
+    check("WVX3 stack event round trips into a new rule", stackParsed and stackMeta.version == 3
+        and stackImported.stackThresholdEnabled == true and stackImported.stackThreshold == 5
+        and stackImported.stacksReachedEnabled == true and stackImported.stacksReachedMessage == "Ready at five"
+        and stackImported.stacksReachedSoundEnabled == true and stackImported.stacksReachedSoundKitID == 8959
+        and stackImported.stacksReachedSoundMediaName == "stack.ogg" and stackImported.stacksReachedSoundChannel == "SFX")
+    check("WVX3 screen profile round trips icon and text, skips local style", stackImported.screenProfiles.stacksReached.enabled == true
+        and stackImported.screenProfiles.stacksReached.text == "Shield ready"
+        and stackImported.screenProfiles.stacksReached.iconEnabled == true
+        and stackImported.screenProfiles.stacksReached.iconMode == "fixed"
+        and stackImported.screenProfiles.stacksReached.iconTexture == 136120
+        and stackImported.screenProfiles.stacksReached.font ~= "Local font"
+        and stackImported.screenProfiles.stacksReached.size == 32)
+    local stackPreview = Share.Describe(stackGroup, stackMeta)
+    check("WVX3 import review summarizes threshold and outputs", stackPreview.texts[#stackPreview.texts].label == "Stacks reached"
+        and stackPreview.texts[#stackPreview.texts].text:find("Enabled at 5 stacks", 1, true) ~= nil
+        and stackPreview.texts[#stackPreview.texts].text:find("Ready at five", 1, true) ~= nil
+        and stackPreview.texts[#stackPreview.texts].text:find("Shield ready", 1, true) ~= nil
+        and stackPreview.texts[#stackPreview.texts].text:find("stack.ogg", 1, true) ~= nil)
+
+    local configuredOnly = ns.newAuraRule()
+    configuredOnly.stackThresholdEnabled, configuredOnly.stackThreshold = false, 7
+    local configuredOK, configuredText = Share.Export(configuredOnly)
+    local configuredParsed, configuredGroup = Share.Parse(configuredText)
+    check("custom threshold uses WVX3 even while disabled", configuredOK and configuredText:sub(1, 5) == "WVX3:"
+        and configuredParsed and configuredGroup.stackThresholdEnabled == false and configuredGroup.stackThreshold == 7)
+    local soundOnly = ns.newAuraRule()
+    soundOnly.stacksReachedSoundKitID = 42
+    local soundOnlyOK, soundOnlyText = Share.Export(soundOnly)
+    local soundOnlyParsed, soundOnlyGroup = Share.Parse(soundOnlyText)
+    check("custom disabled sound choice uses WVX3", soundOnlyOK and soundOnlyText:sub(1, 5) == "WVX3:"
+        and soundOnlyParsed and soundOnlyGroup.stacksReachedSoundKitID == 42)
+end
+
+-- WVX3 validation: required settings, bounded integer, flat output types, and matching wrapper version.
+do
+    local function validV3(fields)
+        local group = { stackThresholdEnabled = true, stackThreshold = 3 }
+        for key, value in pairs(fields or {}) do group[key] = value end
+        return craft(group, "MAGE", 3)
+    end
+    local malformed = {
+        { "missing threshold", craft({ stackThresholdEnabled = true }, "MAGE", 3) },
+        { "missing threshold flag", craft({ stackThreshold = 3 }, "MAGE", 3) },
+        { "threshold zero", validV3({ stackThreshold = 0 }) },
+        { "threshold above 999", validV3({ stackThreshold = 1000 }) },
+        { "fractional threshold", validV3({ stackThreshold = 2.5 }) },
+        { "NaN threshold", validV3({ stackThreshold = 0 / 0 }) },
+        { "threshold flag type", validV3({ stackThresholdEnabled = "yes" }) },
+        { "speech flag type", validV3({ stacksReachedEnabled = 1 }) },
+        { "message type", validV3({ stacksReachedMessage = 5 }) },
+        { "sound flag type", validV3({ stacksReachedSoundEnabled = "yes" }) },
+        { "sound kit range", validV3({ stacksReachedSoundKitID = 0 }) },
+        { "sound channel", validV3({ stacksReachedSoundChannel = "Voice" }) },
+        { "screen icon type", validV3({ screenProfiles = { stacksReached = {
+            enabled = true, text = "", iconEnabled = true, iconMode = "fixed", iconTexture = "|Tbad" } } }) },
+        { "default-only WVX3", craft({ stackThresholdEnabled = false, stackThreshold = 3 }, "MAGE", 3) },
+    }
+    for _, case in ipairs(malformed) do
+        local okBad, errBad = Share.Parse(case[2])
+        check("WVX3 refused: " .. case[1], okBad == false and errBad == "The export data is invalid.", errBad)
+    end
+    local valid = validV3({ stackThreshold = 999 })
+    check("threshold 999 accepted", Share.Parse(valid))
+    local versionMismatch = valid:gsub("^WVX3:", "WVX2:")
+    local okMismatch, errMismatch = Share.Parse(versionMismatch)
+    check("WVX3 payload under WVX2 header refused", okMismatch == false and errMismatch == "Unsupported export version.", errMismatch)
+    local v2Body = craft({ name = "Old v2" }, "MAGE", 2)
+    local v3Header = v2Body:gsub("^WVX2:", "WVX3:")
+    local okReverseMismatch, errReverseMismatch = Share.Parse(v3Header)
+    check("WVX2 payload under WVX3 header refused", okReverseMismatch == false
+        and errReverseMismatch == "Unsupported export version.", errReverseMismatch)
+    local oldText = craft({ name = "Old group" }, "MAGE", 2)
+    local okOld, _, oldMeta = Share.Parse(oldText)
+    check("older WVX2 export still imports", okOld and oldMeta.version == 2)
+    local oldWithV3 = craft({ stackThresholdEnabled = true, stackThreshold = 3 }, "MAGE", 1)
+    check("stack data under an older wrapper refused", Share.Parse(oldWithV3) == false)
+    local oldWithStackProfile = craft({ screenProfiles = { stacksReached = { enabled = true, text = "Stack" } } }, "MAGE", 2)
+    check("stack profile under an older wrapper refused", Share.Parse(oldWithStackProfile) == false)
+    local itemV3 = "WVX3:" .. encode({ v = 3, kind = "item-group", items = {
+        { members = { { slotID = 13 } } },
+    } })
+    local okItemV3, errItemV3 = Share.Parse(itemV3)
+    check("WVX3 item group refused", okItemV3 == false and errItemV3 == "Unsupported export version.", errItemV3)
+end
 
 local imported = Share.ToRule(group, meta)
 check("ToRule: new rule without id, enabled", imported.id == nil and imported.enabled == true and imported.builtin == nil)
@@ -1046,7 +1184,28 @@ check("import window: texts replaced by the next checked group", importFrame.tex
     == "|cff9a9a9aSpoken on application:|r |cffffffffUp|r" and importFrame.textLines[2].text == "")
 ns.ShareUI.openImport()
 check("import window: texts cleared when the window reopens", importFrame.textLines[1].text == "")
-check("import window: eight text lines", #importFrame.textLines == 8, #importFrame.textLines)
+check("import window: nine text lines include stack summary", #importFrame.textLines == 9, #importFrame.textLines)
+
+local stackReview = ns.newAuraRule()
+stackReview.name = "Stack review"
+stackReview.spellIDs = { 100 }
+stackReview.applyEnabled, stackReview.applyMessage = true, "Up"
+stackReview.expireEnabled, stackReview.expireMessage = true, "Down"
+stackReview.screenProfiles.apply.enabled, stackReview.screenProfiles.apply.text = true, "Shield up"
+stackReview.screenProfiles.expire.enabled, stackReview.screenProfiles.expire.text = true, "Shield down"
+stackReview.applySoundEnabled, stackReview.applySoundKitID = true, 1
+stackReview.expireSoundEnabled, stackReview.expireSoundKitID = true, 2
+stackReview.alertCategory, stackReview.expireCategory = "healing", "bloodlust"
+stackReview.stackThresholdEnabled, stackReview.stackThreshold = true, 4
+stackReview.stacksReachedEnabled, stackReview.stacksReachedMessage = true, "Ready"
+local stackReviewOK, stackReviewText = Share.Export(stackReview)
+ns.ShareUI.openImport()
+typeText(stackReviewText)
+press(importFrame.checkButton)
+check("import window: ninth line reviews WVX3 threshold and output", stackReviewOK
+    and importFrame.textLines[9].text:find("Stacks reached", 1, true) ~= nil
+    and importFrame.textLines[9].text:find("Enabled at 4 stacks", 1, true) ~= nil
+    and importFrame.textLines[9].text:find("Ready", 1, true) ~= nil, importFrame.textLines[9].text)
 
 -- Import window: a received text (chat link) never overwrites text the user already has
 local focusCalls = 0

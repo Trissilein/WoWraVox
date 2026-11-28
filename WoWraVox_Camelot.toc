@@ -7,6 +7,7 @@
 ## X-Curse-Project-ID: 1715995
 ## IconTexture: Interface\AddOns\WoWraVox\Assets\WoWraVoxIcon.tga
 ## SavedVariables: WoWraVoxDB, WoWraVoxProfilesDB
+## OptionalDeps: TrisLogs
 ## AddonCompartmentFunc: WoWraVox_OnAddonCompartmentClick
 ## AddonCompartmentFuncOnEnter: WoWraVox_OnAddonCompartmentEnter
 ## AddonCompartmentFuncOnLeave: WoWraVox_OnAddonCompartmentLeave
@@ -15,6 +16,7 @@ Locales/deDE.lua
 FlavorCamelot.lua
 Defaults.lua
 Profiles.lua
+LogStore.lua
 SkinData.lua
 Skin.lua
 SkillTracking.lua
@@ -31,6 +33,8 @@ ShareGroups.lua
 ShareChat.lua
 AuraTrackerFamily.lua
 WoWraVox.lua
+AuraLearning.lua
 WoWraVoxTooltip.lua
+SealEcho.lua
 Simulation.lua
 WoWraVoxLauncher.lua

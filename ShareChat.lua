@@ -30,7 +30,7 @@ local FILTER_LOG_MAX = 30      -- /wvdebug lines from the chat filter per sessio
 local NAME_MAX = 30
 local SENDER_MAX = 64
 local MARKER_PATTERN = "%[WoWraVox: ([^%[%]|]+) #(%x%x%x%x%x%x%x%x)%]"
-local TEXT_CHARS = "^[%w%+/=:_%-]+$" -- "WVX1:" and Base64: nothing else may travel
+local TEXT_CHARS = "^[%w%+/=:_%-]+$" -- WVX1/WVX2/WVX3 and Base64 only
 local BLOCKED = "Sharing is blocked during encounters, Mythic+ and PvP."
 local RESTRICTION_KEYS = { "Encounter", "ChallengeMode", "PvPMatch", "Chat" }
 local FILTER_EVENTS = {
@@ -247,7 +247,7 @@ end
 
 -- code, marker; or nil, error text. Offering the same text again refreshes the old offer.
 function Chat.MakeOffer(text, name)
-    if not plainString(text) or text == "" or not text:match("^WVX[12]:") or not text:match(TEXT_CHARS) then
+    if not plainString(text) or text == "" or not text:match("^WVX[123]:") or not text:match(TEXT_CHARS) then
         return nil, "The export data is invalid."
     end
     if #text > Chat.MAX_TOTAL then return nil, "The export is too large." end

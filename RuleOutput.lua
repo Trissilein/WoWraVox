@@ -8,16 +8,25 @@ local EVENTS = {
         category = "alertCategory", enabled = "applyEnabled", message = "applyMessage",
         sound = "applySoundEnabled", media = "applySoundMediaName", kit = "applySoundKitID",
         channel = "applySoundChannel", screenEnabled = "applyScreenEnabled", screenText = "applyScreenText",
+        screenIconEnabled = "applyScreenIconEnabled",
     },
     expire = {
         category = "expireCategory", enabled = "expireEnabled", message = "expireMessage",
         sound = "expireSoundEnabled", media = "expireSoundMediaName", kit = "expireSoundKitID",
         channel = "expireSoundChannel", screenEnabled = "expireScreenEnabled", screenText = "expireScreenText",
+        screenIconEnabled = "expireScreenIconEnabled",
     },
     beforeExpire = {
         enabled = "beforeExpireEnabled", message = "beforeExpireMessage",
         sound = "beforeExpireSoundEnabled", media = "beforeExpireSoundMediaName", kit = "beforeExpireSoundKitID",
         channel = "beforeExpireSoundChannel", screenEnabled = "beforeExpireScreenEnabled", screenText = "beforeExpireScreenText",
+        screenIconEnabled = "beforeExpireScreenIconEnabled",
+    },
+    stacksReached = {
+        enabled = "stacksReachedEnabled", message = "stacksReachedMessage",
+        sound = "stacksReachedSoundEnabled", media = "stacksReachedSoundMediaName", kit = "stacksReachedSoundKitID",
+        channel = "stacksReachedSoundChannel", screenEnabled = "stacksReachedScreenEnabled", screenText = "stacksReachedScreenText",
+        screenIconEnabled = "stacksReachedScreenIconEnabled",
     },
     ready = {
         -- Ready cues use the legacy ready output path; alertCategory is only
@@ -25,6 +34,7 @@ local EVENTS = {
         category = nil, enabled = "readyEnabled", message = "message",
         sound = "readySoundEnabled", media = "readySoundMediaName", kit = "readySoundKitID",
         channel = "readySoundChannel", screenEnabled = "screenEnabled", screenText = "screenText",
+        screenIconEnabled = "screenIconEnabled",
     },
 }
 
@@ -37,6 +47,7 @@ local function fieldsFor(eventKey)
         category = eventKey .. "Category", enabled = eventKey .. "Enabled", message = eventKey .. "Message",
         sound = eventKey .. "SoundEnabled", media = eventKey .. "SoundMediaName", kit = eventKey .. "SoundKitID",
         channel = eventKey .. "SoundChannel", screenEnabled = eventKey .. "ScreenEnabled", screenText = eventKey .. "ScreenText",
+        screenIconEnabled = eventKey .. "ScreenIconEnabled",
     }
 end
 output.FieldsFor = fieldsFor
@@ -84,9 +95,11 @@ local function screenValues(rule, values, fields, eventKey)
     end
     local enabled = value(values, rule, fields.screenEnabled)
     local text = value(values, rule, fields.screenText)
+    local iconEnabled = value(values, rule, fields.screenIconEnabled)
     if enabled == nil and profile then enabled = profile.enabled end
     if text == nil and profile then text = profile.text end
-    return enabled == true, type(text) == "string" and text or ""
+    if iconEnabled == nil and profile then iconEnabled = profile.iconEnabled end
+    return enabled == true, type(text) == "string" and text or "", iconEnabled == true
 end
 
 local function channelFor(rule, values, fields)
@@ -236,17 +249,22 @@ function output.Decide(rule, eventKey, options)
         end
     end
 
-    local screenEnabled, screenText = screenValues(rule, values, fields, eventKey)
+    local screenEnabled, screenText, screenIconEnabled = screenValues(rule, values, fields, eventKey)
     local screenRequested = screenEnabled and nonEmpty(options.screenText or screenText)
+    local screenIconRequested = screenIconEnabled
+    local screenActive = screenRequested or screenIconRequested
+    local screenReason
+    if not screenActive then screenReason = screenEnabled and "empty-text" or "disabled" end
     local screen = {
-        requested = screenRequested,
-        selected = screenRequested,
-        suppressed = not screenRequested,
-        status = screenRequested and "ready" or "suppressed",
-        reason = screenRequested and nil or (screenEnabled and "empty-text" or "disabled"),
+        requested = screenActive,
+        selected = screenActive,
+        suppressed = not screenActive,
+        status = screenActive and "ready" or "suppressed",
+        reason = screenReason,
         text = type(options.screenText) == "string" and options.screenText or screenText,
         show = screenRequested,
-        playback = screenRequested,
+        showIcon = screenIconRequested,
+        playback = screenActive,
     }
 
     return {
@@ -261,6 +279,7 @@ function output.Decide(rule, eventKey, options)
         shouldSpeak = tts.play,
         shouldPlaySound = media.play,
         shouldShowText = screen.show,
+        shouldShowIcon = screen.showIcon,
     }
 end
 

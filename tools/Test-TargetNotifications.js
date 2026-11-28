@@ -27,6 +27,10 @@ const ruleOutput = fs.readFileSync(path.join(root, "RuleOutput.lua"), "utf8").re
   /^local _, ns = \.\.\.$/m,
   "local _, ns = addonName, addonNamespace",
 );
+const logStore = fs.readFileSync(path.join(root, "LogStore.lua"), "utf8").replace(
+  /^local addonName, ns = \.\.\.$/m,
+  "local addonName, ns = addonName, addonNamespace",
+);
 const markers = fs.readFileSync(path.join(root, "Markers.lua"), "utf8").replace(
   /^local _, ns = \.\.\.$/m,
   "local _, ns = addonName, addonNamespace",
@@ -58,9 +62,14 @@ const tooltipModule = fs.readFileSync(path.join(root, "WoWraVoxTooltip.lua"), "u
   "local _, ns = addonName, addonNamespace",
 );
 const harness = fs.readFileSync(path.join(__dirname, "Test-TargetNotifications.lua"), "utf8");
+const sealEcho = fs.readFileSync(path.join(root, "SealEcho.lua"), "utf8").replace(
+  /^local _, ns = \.\.\.$/m, "local _, ns = addonName, addonNamespace",
+);
 const prelude = [
   "function wipe(value) for key in pairs(value) do value[key] = nil end end",
   "function GetLocale() return 'enUS' end",
+  // LogStore reads the clock through GetServerTime (only the log tests replace it); the harness had no clock before ns.Log.
+  "GetServerTime = GetServerTime or function() return os.time() end",
   "CreateFrame = function() local frame = {} function frame:RegisterEvent() end function frame:SetScript() end return frame end",
   "addonNamespace.Locales = { enUS = {} }",
   "addonNamespace.Profiles = { RuleMatchesCurrentSpecialization = function() return true end }",
@@ -90,6 +99,9 @@ spellRanks,
 ruleOutput,
 "end",
 "do",
+logStore,
+"end",
+"do",
 source,
   "end",
   "do",
@@ -103,6 +115,9 @@ source,
   "end",
   "function loadTooltipFile()",
   tooltipModule,
+  "end",
+  "function loadSealEcho()",
+  sealEcho,
   "end",
   harness,
 ].join("\n");

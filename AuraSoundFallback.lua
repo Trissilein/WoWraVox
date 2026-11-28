@@ -15,7 +15,9 @@ fallback.categorySoundFiles = {
 }
 fallback.debugEnabled = false
 fallback.log = fallback.log or {}
-fallback.maxLogLines = 180
+fallback.maxLogLines = 600
+-- Debug lines live in ns.Log ("debug" stream, saved by TrisLogs); the RAM list below is only the fallback without LogStore.
+if ns.Log then ns.Log.SetCap("debug", fallback.maxLogLines) end
 
 local registered = {}
 local desired = {}
@@ -53,7 +55,11 @@ end
 
 local function appendLog(category, message)
     if not fallback.debugEnabled then return end
-    local line = string.format("%s %s %s", date("%H:%M:%S"), tostring(category), tostring(message))
+    if ns.Log then
+        ns.Log.Add("debug", tostring(category) .. " " .. tostring(message))
+        return
+    end
+    local line = string.format("%s %s %s", date("%Y-%m-%d %H:%M:%S"), tostring(category), tostring(message))
     table.insert(fallback.log, line)
     if #fallback.log > fallback.maxLogLines then table.remove(fallback.log, 1) end
 end
@@ -81,10 +87,12 @@ function fallback.LogAura(spellID, result, sourceEvent)
 end
 
 function fallback.GetLogLines()
+    if ns.Log then return ns.Log.Lines("debug") end
     return fallback.log
 end
 
 function fallback.ClearLog()
+    if ns.Log then ns.Log.Clear("debug") end
     wipe(fallback.log)
     wipe(fallback.lastAuraLog or {})
 end
@@ -92,6 +100,11 @@ end
 function fallback.SetDebugEnabled(enabled)
     fallback.debugEnabled = enabled == true
     updateStatus()
+end
+
+-- Login: the persisted copy is ns.Log's "debug" stream now (no alias to WoWraVoxProfilesDB any more).
+function fallback.RestoreDebugLog()
+    if ns.Log then ns.Log.Prune() end
 end
 
 function fallback.SetStatusCallback(callback)
@@ -269,6 +282,7 @@ local function buildDesired(rules)
                 end
             end
             local applyMediaSound = rule.applySoundEnabled and selectedMediaSound(rule, "apply")
+            local stackApply = ns.SealEcho and ns.SealEcho.IsPreset(rule)
             -- A group (several triggers, e.g. the seals) ends with the last of them, not with each aura's removal: WoW
             -- would play the end tone on every replacement/recast too. The end of a group is announced by the addon.
             local groupEnd = rule.oneEffect or (type(rule.spellIDs) == "table" and #rule.spellIDs > 1)
@@ -281,7 +295,7 @@ local function buildDesired(rules)
                     -- The category word of this effect: the group's, or its own when the group has none.
                     local categoryConfigured = fallback.GetCategorySoundFile(applyCue(rule, spellID))
                     local categorySoundFile = not nativeCategoryBlocked[spellID] and not readable and categoryConfigured or nil
-                    local applySound = categorySoundFile or (not categoryConfigured and applyMediaSound) or nil
+                    local applySound = not stackApply and (categorySoundFile or (not categoryConfigured and applyMediaSound)) or nil
                     if applySound then
                         local trigger = Enum.UnitAuraSoundTrigger.Added
                         local key = tostring(spellID) .. ":" .. tostring(trigger)
