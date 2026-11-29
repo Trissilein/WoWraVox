@@ -130,3 +130,39 @@ check("family member's learned duration is used", famDuration == 30 and famEstim
 check("unrelated spell stays unknown", ns.MarkerTimers.DurationFor({}, 999, nil, learnedStore) == nil)
 check("exact ID still wins", ns.MarkerTimers.DurationFor({}, 1311656, nil, { [1311656] = 12, [1311649] = 30 }) == 12)
 ns.SpellRanks = nil
+
+-- Optional lowering of the game sounds shortly before a scheduled node (api.prepareLead / api.prepare)
+local prepared = {}
+local apiPrep = {}
+for name, fn in pairs(api) do apiPrep[name] = fn end
+apiPrep.prepareLead = function() return 0.2 end
+apiPrep.prepare = function(ruleID, key) prepared[#prepared + 1] = ruleID .. ":" .. key .. "@" .. string.format("%.1f", clock) end
+local TP = ns.MarkerTimers.Create(apiPrep)
+fired, queue = {}, {}
+clock = 3000
+local rp = {}
+ns.Markers.Normalize(rp, "auras")
+ns.Markers.Add(rp, 50)
+TP:Update("rp", 7, { active = true, start = 3000, duration = 20, markers = rp.markers })
+run(3009.7)
+check("nothing is prepared before the lead window", #prepared == 0)
+run(3009.8)
+check("the node is prepared 0.2 s before it fires", #prepared == 1 and prepared[1] == "rp:m1@3009.8", prepared[1])
+check("the node itself has not fired yet", #fired == 0)
+run(3010)
+check("the node fires on time, not delayed by the preparation", #fired == 1 and fired[1] == "m1")
+
+-- a stopped run cancels its pending preparation as well
+prepared, fired, queue = {}, {}, {}
+clock = 3100
+TP:Update("rp", 7, { active = true, start = 3100, duration = 20, markers = rp.markers })
+TP:Stop("rp", 7)
+run(3110)
+check("a stopped run neither prepares nor fires", #prepared == 0 and #fired == 0)
+
+-- no lead (default): nothing is scheduled besides the node
+local TN = ns.MarkerTimers.Create(api)
+prepared, fired, queue = {}, {}, {}
+clock = 3200
+TN:Update("rn", 7, { active = true, start = 3200, duration = 20, markers = rp.markers })
+check("without a prepare api only the node itself is scheduled", #queue == 1)

@@ -1298,6 +1298,9 @@ local function initializeDatabase()
     local settings = WoWraVoxDB.settings
     settings.tooltipIDs = settings.tooltipIDs ~= false
     settings.estimatedAuraWarnings = settings.estimatedAuraWarnings ~= false
+    settings.duckGameSounds = settings.duckGameSounds == true
+    settings.duckPercent = math.max(10, math.min(90, math.floor((tonumber(settings.duckPercent) or 50) / 5 + 0.5) * 5))
+    settings.duckLead = math.max(-0.2, math.min(0, math.floor((tonumber(settings.duckLead) or 0) * 20 + 0.5) / 20))
     local validFont = false
     for _, choice in ipairs(SCREEN_FONT_CHOICES) do
         if settings.screenFont == choice.key then validFont = true; break end
@@ -1857,6 +1860,8 @@ local function playTTS(voiceID, message, volume, speedPercent)
     if type(message) ~= "string" or not message:match("%S") then return false, "empty-message" end
     local rate = ns._Aura.getTTSRate(speedPercent)
     ns._Aura.traceTTSCall(voiceID, message, rate, volume)
+    -- Optional: lower the game sounds while the speech runs (TTSDuck.lua, setting duckGameSounds, off by default).
+    if ns.TTSDuck then ns.TTSDuck.Begin(#message * 0.075 + 1.5) end
     local ok, err = pcall(C_VoiceChat.SpeakText, voiceID, message, rate, volume, false)
     if not ok then return false, "call-error: " .. tostring(err) end
     return true, "call-returned"
@@ -1885,6 +1890,23 @@ function ns._Aura.traceTTSCall(voiceID, message, rate, volume)
     ns._Aura.lastTTSCallAt = now
     ns.AuraSoundFallback.Log("TTS-CALL", string.format("t=%.3f voice=%s rate=%s volume=%s text=%s",
         now, tostring(voiceID), tostring(rate), tostring(volume), message:sub(1, 80)))
+    -- Loudness chain of the speech (logged when it changes): the speech goes through the voice-chat output, not SFX.
+    local function read(fn, ...)
+        local callOK, value = pcall(fn, ...)
+        return callOK and tostring(value) or "?"
+    end
+    local state = table.concat({
+        "outputVolume=" .. (C_VoiceChat and C_VoiceChat.GetOutputVolume and read(C_VoiceChat.GetOutputVolume) or "n/a"),
+        "speechVolume=" .. (C_TTSSettings and C_TTSSettings.GetSpeechVolume and read(C_TTSSettings.GetSpeechVolume) or "n/a"),
+        "voiceScale=" .. (GetCVar and read(GetCVar, "VoiceChatMasterVolumeScale") or "n/a"),
+        "master=" .. (GetCVar and read(GetCVar, "Sound_MasterVolume") or "n/a"),
+        "sfx=" .. (GetCVar and read(GetCVar, "Sound_SFXVolume") or "n/a"),
+        "dialog=" .. (GetCVar and read(GetCVar, "Sound_DialogVolume") or "n/a"),
+    }, " ")
+    if state ~= ns._Aura.lastTTSVolumeState then
+        ns._Aura.lastTTSVolumeState = state
+        ns.AuraSoundFallback.Log("TTS-VOL", state)
+    end
 end
 
 function ns._Aura.onTTSEvent(event, utteranceID, status)
@@ -2953,6 +2975,19 @@ ns.markerTimerApi = {
     end,
     cancel = function(timer)
         if timer and type(timer.Cancel) == "function" then pcall(timer.Cancel, timer) end
+    end,
+    -- Lowering of the game sounds shortly before a spoken node (TTSDuck.lua; only when the option is on).
+    prepareLead = function() return ns.TTSDuck and ns.TTSDuck.PrepareLead() or 0 end,
+    prepare = function(ruleID, markerKey)
+        for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
+            if rule.id == ruleID then
+                local message = rule[markerKey .. "Message"]
+                if ns.TTSDuck and rule[markerKey .. "Enabled"] and type(message) == "string" and message ~= "" then
+                    ns.TTSDuck.Prepare()
+                end
+                return
+            end
+        end
     end,
     emit = function(ruleID, spellID, markerKey, info)
         for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
@@ -4207,6 +4242,13 @@ api.emit = function(ruleID, key, markerKey)
     if not spellID then ctx = ns.itemContext(key, ns.findEquippedItemSlot(key)) end
     notifyRule(rule, markerKey, rule[markerKey .. "Enabled"] and rule[markerKey .. "Message"] or "", spellID,
         "MARKER_TIMER", markerKey, ctx)
+end
+api.prepare = function(ruleID, markerKey)
+    local rule = rulesByID[tostring(ruleID)]
+    local message = rule and rule[markerKey .. "Message"]
+    if ns.TTSDuck and rule and rule[markerKey .. "Enabled"] and type(message) == "string" and message ~= "" then
+        ns.TTSDuck.Prepare()
+    end
 end
 ns.cooldownTimers = ns.MarkerTimers and ns.MarkerTimers.Create(api)
 
@@ -10995,6 +11037,7 @@ function ns.createSettingsPanel()
     local definitions = {
         { key = "tooltipIDs", text = "IDs in game tooltips", help = "Shows spell IDs for auras and spells, plus item and available effect IDs for items." },
         { key = "estimatedAuraWarnings", text = "Estimated aura warnings", help = "Track auras in Blizzard's Cooldown Manager (Essential Cooldowns) to expose Blizzard timing data. Learned durations are estimates and serve as fallback." },
+        { key = "duckGameSounds", text = "Lower game sounds while speaking", help = "Lowers effects, ambience and music while an announcement is spoken. Off by default." },
     }
     local displayChecks = {}
     for index, definition in ipairs(definitions) do
@@ -11018,6 +11061,40 @@ function ns.createSettingsPanel()
         displayChecks[index] = check
     end
 
+    -- Amount of the lowering for "Lower game sounds while speaking": percent of the current volumes, steps of 5.
+    do
+        local duckLabel = createLabel(settingsPanel, "Lowered by", "WoWraVoxFontHighlightSmall")
+        local duckValue = createLabel(settingsPanel, "50%", "WoWraVoxFontHighlightSmall")
+        local duckSlider = makeVolumeSlider(settingsPanel, "TOPLEFT", settingsPanel, 0, 0, function(value)
+            WoWraVoxDB.settings.duckPercent = value
+            duckValue:SetText(tostring(value) .. "%")
+        end, 10, 90, 5, 110)
+        if duckSlider.Low then duckSlider.Low:SetText("") end
+        if duckSlider.High then duckSlider.High:SetText("") end
+        duckValue:SetPoint("LEFT", duckSlider, "RIGHT", 8, 0)
+        local duckCurrent = tonumber(WoWraVoxDB.settings.duckPercent) or 50
+        duckSlider:SetValue(duckCurrent)
+        duckValue:SetText(tostring(duckCurrent) .. "%")
+        settingsPanel.duckLabel, settingsPanel.duckSlider = duckLabel, duckSlider -- placed by layoutProfileControls
+        addHelpTooltip(duckSlider, "Lowered by", "How far they are lowered, in % of the current volume.")
+
+        -- Timing of the lowering before the announcement: -0.20 .. 0 s in steps of 0.05 (the slider works in 1/100 s).
+        local leadLabel = createLabel(settingsPanel, "Timing", "WoWraVoxFontHighlightSmall")
+        local leadValue = createLabel(settingsPanel, "0.00 s", "WoWraVoxFontHighlightSmall")
+        local leadSlider = makeVolumeSlider(settingsPanel, "TOPLEFT", settingsPanel, 0, 0, function(value)
+            WoWraVoxDB.settings.duckLead = value / 100
+            leadValue:SetText(value == 0 and "0.00 s" or string.format("%.2f s", value / 100))
+        end, -20, 0, 5, 110)
+        if leadSlider.Low then leadSlider.Low:SetText("") end
+        if leadSlider.High then leadSlider.High:SetText("") end
+        leadValue:SetPoint("LEFT", leadSlider, "RIGHT", 8, 0)
+        local leadCurrent = math.floor((tonumber(WoWraVoxDB.settings.duckLead) or 0) * 100 + 0.5)
+        leadSlider:SetValue(leadCurrent)
+        leadValue:SetText(leadCurrent == 0 and "0.00 s" or string.format("%.2f s", leadCurrent / 100))
+        settingsPanel.leadLabel, settingsPanel.leadSlider = leadLabel, leadSlider -- placed by layoutProfileControls
+        addHelpTooltip(leadSlider, "Timing", "Lowers the game sounds this many seconds before the announcement. 0: at the same moment.")
+    end
+
     -- Window scale (shrinks or enlarges the whole window; applied when the slider is released).
     do
         local panelWidth = settingsPanel:GetWidth()
@@ -11033,6 +11110,7 @@ function ns.createSettingsPanel()
         if slider.Low then slider.Low:SetText("") end
         if slider.High then slider.High:SetText("") end
         scaleValue:SetPoint("LEFT", slider, "RIGHT", 8, 0)
+        settingsPanel.scaleLabel, settingsPanel.scaleSlider = scaleLabel, slider -- placed by layoutProfileControls
         local current = math.floor((tonumber(WoWraVoxProfilesDB and WoWraVoxProfilesDB.uiScale) or 1) * 100 + 0.5)
         slider:SetValue(current)
         scaleValue:SetText(tostring(current) .. "%")
@@ -11171,13 +11249,39 @@ function ns.createSettingsPanel()
         local left = 132
         local rowWidth = math.max(150, settingsPanel:GetWidth() - left - 31)
         local stackedChecks = settingsPanel:GetWidth() < 520
-        local skinShift = 40 -- height of the Interface skin row
+        -- Rows of 37 px: wide panel = checks 1 + 2 on row 1, check 3 + window scale on row 2, lowering amount on row 3;
+        -- narrow (stacked) panel = one control per row (check 1, 2, 3, amount, window scale). The window scale no longer
+        -- shares a row with check 2.
+        local addedRows = stackedChecks and 148 or 74 -- rows added on top of the original (check 1 [+ 2 stacked]) layout
+        local skinShift = 40 + addedRows -- the Interface skin row plus those added rows
         local sectionShift = (stackedChecks and 37 or 0) + skinShift
         for index, check in ipairs(displayChecks) do
             check:ClearAllPoints()
-            local x = (index == 1 or stackedChecks) and ns.Layout.ROW_X or 340
-            local y = -54 - (index == 2 and stackedChecks and 37 or 0)
+            local x = (index == 1 or index == 3 or stackedChecks) and ns.Layout.ROW_X or 340
+            local y = -54 - (index == 2 and stackedChecks and 37 or 0) - (index == 3 and (stackedChecks and 74 or 37) or 0)
             check:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", x, y)
+        end
+        -- Label + slider pairs (label baseline = check row + 7 px; the slider sits 96 px right of its label).
+        local function placePair(label, slider, x, y)
+            label:ClearAllPoints()
+            label:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", x, y)
+            slider:ClearAllPoints()
+            slider:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", x + 96, y - 1)
+        end
+        if settingsPanel.duckLabel and settingsPanel.duckSlider then
+            -- under the "Lower game sounds" check, indented by the check's width
+            placePair(settingsPanel.duckLabel, settingsPanel.duckSlider, ns.Layout.ROW_X + 34,
+                -61 - (stackedChecks and 111 or 74))
+        end
+        if settingsPanel.leadLabel and settingsPanel.leadSlider then
+            -- wide: right of the amount slider (row 3); narrow: its own row
+            placePair(settingsPanel.leadLabel, settingsPanel.leadSlider,
+                stackedChecks and (ns.Layout.ROW_X + 34) or 340, -61 - (stackedChecks and 148 or 74))
+        end
+        if settingsPanel.scaleLabel and settingsPanel.scaleSlider then
+            -- wide: right of check 3 (row 2); narrow: its own last row
+            placePair(settingsPanel.scaleLabel, settingsPanel.scaleSlider, stackedChecks and ns.Layout.ROW_X or 340,
+                -61 - (stackedChecks and 185 or 37))
         end
         -- Absolute y from the top, fixed at the collapsed panel height: a LEFT/RIGHT anchor is
         -- vertically centered and would drift when the diagnostics expander changes the height.
@@ -11185,7 +11289,7 @@ function ns.createSettingsPanel()
             math.max(220, UIParent:GetHeight() - 24))
         local collapsedHeight = baseHeight + skinShift
         local ruleY = -(baseHeight / 2 + 95 + sectionShift) + 0.5
-        local skinY = -96 - (sectionShift - skinShift)
+        local skinY = -96 - addedRows - (sectionShift - skinShift)
         skinLabel:ClearAllPoints()
         skinLabel:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", ns.Layout.PAD, skinY)
         skinDropdown:ClearAllPoints()

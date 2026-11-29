@@ -83,6 +83,17 @@ function MarkerTimers.Create(api)
                     if delay >= 0 or (delay > -0.25 and not info.baseline) then
                         local captured, key = run.generation, marker.key
                         local markerIsExact = exactEndNode and true or false
+                        -- Optional: lower the game sounds a short time before the announcement (api.prepareLead seconds)
+                        -- so it stands out; api.prepare decides whether this node will speak at all.
+                        local lead = api.prepareLead and api.prepareLead() or 0
+                        if lead > 0 and api.prepare and delay > 0 then
+                            local prepareKey = key .. "#prepare"
+                            run.timers[prepareKey] = api.schedule(math.max(0, delay - lead), function()
+                                if runs[id] ~= run or run.generation ~= captured then return end
+                                run.timers[prepareKey] = nil
+                                api.prepare(ruleID, key)
+                            end)
+                        end
                         run.timers[key] = api.schedule(math.max(0, delay), function()
                             local current = runs[id]
                             if current ~= run or run.generation ~= captured then return end

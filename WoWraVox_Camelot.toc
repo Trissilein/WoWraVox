@@ -17,6 +17,7 @@ FlavorCamelot.lua
 Defaults.lua
 Profiles.lua
 LogStore.lua
+TTSDuck.lua
 SkinData.lua
 Skin.lua
 SkillTracking.lua
