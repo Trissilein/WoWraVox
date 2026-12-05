@@ -3249,6 +3249,38 @@ do
     end
 
     do
+        local oldShow, oldCombat, oldChat, oldReload = StaticPopup_Show, InCombatLockdown, DEFAULT_CHAT_FRAME, ns.reloadUI
+        local shown, reloads, messages = 0, 0, 0
+        local combat, popupAvailable = false, true
+        StaticPopup_Show = function(key)
+            if key == "WOWRAVOX_SAVE_LEARNING" and popupAvailable then shown = shown + 1; return {} end
+        end
+        InCombatLockdown = function() return combat end
+        DEFAULT_CHAT_FRAME = { AddMessage = function(_, text)
+            if text:find("/reload", 1, true) then messages = messages + 1 end
+        end }
+        ns.reloadUI = function()
+            if combat then return false end
+            reloads = reloads + 1
+            return true
+        end
+        local dialog = StaticPopupDialogs.WOWRAVOX_SAVE_LEARNING
+        ns.showLearningSavePrompt()
+        check("showing the dungeon save dialog does not reload", shown == 1 and reloads == 0 and messages == 0)
+        check("Later and Escape do not schedule a reload", not dialog.OnCancel and dialog.hideOnEscape)
+        dialog.OnAccept()
+        check("the confirmation requests a reload immediately", reloads == 1)
+        combat = true
+        dialog.OnAccept()
+        ns.showLearningSavePrompt()
+        check("combat at exit or on confirmation falls back to chat", shown == 1 and reloads == 1 and messages == 2)
+        combat, popupAvailable = false, false
+        ns.showLearningSavePrompt()
+        check("an unavailable popup falls back to chat without reloading", reloads == 1 and messages == 3)
+        StaticPopup_Show, InCombatLockdown, DEFAULT_CHAT_FRAME, ns.reloadUI = oldShow, oldCombat, oldChat, oldReload
+    end
+
+    do
         local oldProfiles, oldCreate, oldStub = WoWraVoxProfilesDB, CreateFrame, LibStub
         local oldCompartment, oldShift, oldToggle = AddonCompartmentFrame, IsShiftKeyDown, ns.ToggleOptions
         local oldChanged = ns.SpellTiming.onLearningStateChanged
