@@ -3636,6 +3636,29 @@ do
     end
 
 
+    -- A reload can attach to an already-running buff in either tracked-buff viewer.
+    for _, viewer in ipairs({ "icons", "bars" }) do
+        setup(dpRule())
+        deferTimers = {}
+        local running = newIcon(101)
+        running.isActive, running.auraInstanceID = true, 77
+        if viewer == "icons" then loadTooltip({ running }) else loadTooltip(nil, { running }) end
+        check("CDM " .. viewer .. ": a buff lit at hook time has a silent baseline", list(spoken) == "")
+        removeAura(running)
+        check("CDM " .. viewer .. ": the end waits for the replacement window", list(spoken) == "")
+        for _, timer in ipairs(deferTimers) do if not timer.cancelled then timer.callback() end end
+        check("CDM " .. viewer .. ": removing the buff that was active on reload announces once",
+            list(spoken) == "expire:408459@CDM_SIGNAL", list(spoken))
+    end
+    setup(dpRule())
+    deferTimers = {}
+    local idle = newIcon(101)
+    loadTooltip({ idle })
+    removeAura(idle)
+    for _, timer in ipairs(deferTimers) do if not timer.cancelled then timer.callback() end end
+    check("CDM baseline: an idle buff's removal announces nothing", list(spoken) == "")
+    deferTimers = nil
+
     -- readable aura: the normal path owns it, the icon adds nothing
     setup(dpRule(), true)
     icon = withIcon(101)

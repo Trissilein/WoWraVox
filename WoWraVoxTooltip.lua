@@ -630,6 +630,8 @@ local function hookCDMFrame(frame)
     if ids and ns.SkillTracking and ns.SkillTracking.ObserveLearningCDM then
         pcall(ns.SkillTracking.ObserveLearningCDM, ids, cdmFrameActive(frame), "Cooldown Manager row")
     end
+    -- Seed buffs already active when CDM loads or the UI reloads. Their later removal still needs an end.
+    if cdmFrameActive(frame) == true then pcall(signalCDMFrame, frame, true, "aura-baseline") end
     hookApplicationsText(frame)
     if ns.AuraLearning then pcall(sampleFrameStacks, frame) end
     if type(frame.HookScript) == "function" then
