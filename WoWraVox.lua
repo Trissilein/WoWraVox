@@ -831,6 +831,7 @@ end
 
 ns.screenAnimationChoices = {
     { key = "pop", label = "Pop", duration = 0.18 },
+    { key = "popGlow", label = "Pop + pulsing glow", duration = 0.18, displayTime = 4 },
     { key = "rise", label = "Rise in", duration = 0.20 },
     { key = "fade", label = "Fade in", duration = 0.18 },
     { key = "none", label = "No animation" },
@@ -2465,9 +2466,35 @@ end
 
 function ns.stopScreenEntrance(frame)
     if frame.entrance then
-        frame.entrance:Stop()
+        local entrance = frame.entrance
         frame.entrance = nil
+        entrance:Stop()
     end
+    if frame.glowPulse then
+        frame.glowPulse:Stop()
+        frame.alertGlow:Hide()
+    end
+end
+
+function ns.startScreenGlow(frame)
+    if not frame.glowPulse then
+        local glow = frame:CreateTexture(nil, "BACKGROUND")
+        glow:SetTexture("Interface\\AddOns\\WoWraVox\\Assets\\ScreenAlertGlow.tga")
+        glow:SetPoint("TOPLEFT", frame, "TOPLEFT", -38, 28)
+        glow:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 38, -28)
+        glow:SetVertexColor(1, 0.57, 0.19)
+        glow:SetBlendMode("ADD")
+        local pulse = glow:CreateAnimationGroup()
+        local alpha = pulse:CreateAnimation("Alpha")
+        alpha:SetFromAlpha(0.18)
+        alpha:SetToAlpha(0.86)
+        alpha:SetDuration(0.48)
+        alpha:SetSmoothing("IN_OUT")
+        pulse:SetLooping("BOUNCE")
+        frame.alertGlow, frame.glowPulse = glow, pulse
+    end
+    frame.alertGlow:Show()
+    frame.glowPulse:Play()
 end
 
 function ns.playScreenEntrance(frame, key)
@@ -2490,13 +2517,18 @@ function ns.playScreenEntrance(frame, key)
             slide:SetOffset(0, -14)
             slide:SetDuration(choice.duration)
             slide:SetSmoothing("IN")
-        elseif choice.key == "pop" then
+        elseif choice.key == "pop" or choice.key == "popGlow" then
             local scale = group:CreateAnimation("Scale")
             scale:SetOrigin("CENTER", 0, 0)
             scale:SetScaleFrom(0.88, 0.88)
             scale:SetScaleTo(1, 1)
             scale:SetDuration(choice.duration)
             scale:SetSmoothing("OUT")
+        end
+        if choice.key == "popGlow" then
+            group:SetScript("OnFinished", function()
+                if frame.active and frame.entrance == group then ns.startScreenGlow(frame) end
+            end)
         end
         frame.entrances[choice.key] = group
     end
@@ -2600,7 +2632,7 @@ function ns.showScreenText(rule, eventKey, message, force, spellID)
     if not (ns.screenAnchorUnlocked and ns.screenAnchorTarget == frame) then
         ns.playScreenEntrance(frame, profile.animation)
     end
-    C_Timer.After(3, function()
+    C_Timer.After(ns.getScreenAnimationChoice(profile.animation).displayTime or 3, function()
         if frame.generation == generation then
             frame.active = false
             ns.stopScreenEntrance(frame)

@@ -1432,7 +1432,7 @@ do
     local realApplyStyle, realPosition = ns.applyScreenFrameStyle, ns.positionScreenFrame
 local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
     local realFrames, realPool = ns.screenFrames, ns.screenFramePool
-    local callbacks, created = {}, 0
+    local callbacks, delays, created = {}, {}, 0
     local function newUIObject()
         local object = { scripts = {} }
         function object:SetSize() end
@@ -1446,6 +1446,8 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
         function object:SetBackdropBorderColor() end
         function object:SetPoint() end
         function object:SetTexture(value) self.texture = value end
+        function object:SetVertexColor() end
+        function object:SetBlendMode() end
         function object:SetTexCoord() end
         function object:SetJustifyH() end
         function object:SetJustifyV() end
@@ -1465,9 +1467,11 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
             return font
         end
         function object:CreateAnimationGroup()
-            local group = { animations = {} }
+            local group = { animations = {}, scripts = {} }
             function group:Play(reverse) self.playing, self.reverse = true, reverse end
             function group:Stop() self.playing = false end
+            function group:SetScript(name, callback) self.scripts[name] = callback end
+            function group:SetLooping(looping) self.looping = looping end
             function group:CreateAnimation(kind)
                 local animation = {}
                 for _, name in ipairs({ "SetFromAlpha", "SetToAlpha", "SetDuration", "SetSmoothing",
@@ -1489,7 +1493,10 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
         GetWidth = function() return 1920 end,
         GetHeight = function() return 1080 end,
     }
-    C_Timer.After = function(_, callback) callbacks[#callbacks + 1] = callback end
+    C_Timer.After = function(delay, callback)
+        callbacks[#callbacks + 1] = callback
+        delays[#callbacks] = delay
+    end
     ns.screenFrames, ns.screenFramePool = {}, {}
     ns.getRuleScreenProfile = function(rule, eventKey)
         rule.screenProfiles = rule.screenProfiles or {}
@@ -1554,6 +1561,24 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
     ns.showScreenText(current, "apply", "anchor", true)
     check("unlocked anchor remains steady during preview", reusedFrame.shown and not reusedFrame.entrance)
     ns.screenAnchorUnlocked, ns.screenAnchorTarget = false, nil
+    current.screenProfiles.apply.animation = "popGlow"
+    ns.showScreenText(current, "apply", "pulse", true)
+    local popGlow, glowHide = reusedFrame.entrance, callbacks[#callbacks]
+    check("pop plus glow holds the prompt for four seconds and starts with the pop",
+        delays[#callbacks] == 4 and popGlow.animations.Scale and not reusedFrame.alertGlow)
+    popGlow.scripts.OnFinished()
+    check("the glow pulses separately after the entrance",
+        reusedFrame.alertGlow.shown and reusedFrame.glowPulse.playing and reusedFrame.glowPulse.looping == "BOUNCE")
+    glowHide()
+    popGlow.scripts.OnFinished()
+    check("expiry stops the glow and a stale entrance cannot restart it",
+        not reusedFrame.shown and not reusedFrame.alertGlow.shown and not reusedFrame.glowPulse.playing)
+    ns.showScreenText(current, "apply", "pulse again")
+    popGlow.scripts.OnFinished()
+    current.screenProfiles.apply.animation = "none"
+    ns.showScreenText(current, "apply", "plain")
+    check("a new plain alert clears a running glow", reusedFrame.shown and not reusedFrame.alertGlow.shown
+        and not reusedFrame.glowPulse.playing)
     check("screen frames: repeated rule/profile cycles allocate no replacement frames",
         created == 4 and #ns.screenFramePool == 0)
 
