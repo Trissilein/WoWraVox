@@ -5345,8 +5345,8 @@ end
 
 if StaticPopupDialogs then
     StaticPopupDialogs["WOWRAVOX_BACKGROUND_LEARNING"] = {
-        text = L("May WoWraVox silently learn spell timings as you play? WoW saves them when you log out or reload. With dungeon checkpoints, WoWraVox also briefly reloads the UI after you leave a dungeon."),
-        button1 = L("Learn"),
+        text = L("Enable Self-Improvement? WoWraVox learns spell timings as you play and uses confirmed timings when live data is unavailable. WoW saves progress when you log out or reload. Optional dungeon checkpoints briefly reload the UI when you leave a dungeon."),
+        button1 = L("Enable"),
         button2 = L("Off"),
         button3 = L("With checkpoints"),
         OnAccept = function() ns.SpellTiming.SetLearningMode("on") end,
@@ -11678,26 +11678,135 @@ function ns.createSettingsPanel()
     local diagnosticsToggle = CreateFrame("Button", nil, settingsPanel, "UIPanelButtonTemplate")
     diagnosticsToggle:SetSize(190, 26)
     local diagnosticsControls = CreateFrame("Frame", nil, settingsPanel)
-    local learningLabel = createLabel(settingsPanel, "Background learning", "WoWraVoxFontHighlightSmall")
-    local learningMode = CreateFrame("Frame", nil, settingsPanel, "UIDropDownMenuTemplate")
-    local learningModes = { off = "Off", on = "Silent learning", checkpoint = "With checkpoints" }
-    UIDropDownMenu_Initialize(learningMode, function(_, level)
-        for _, mode in ipairs({ "off", "on", "checkpoint" }) do
-            local choice = mode
-            local info = UIDropDownMenu_CreateInfo()
-            info.text, info.value = L(learningModes[choice]), choice
-            info.checked = choice == (ns.SpellTiming.GetLearningMode() or "off")
-            info.func = function()
-                ns.SpellTiming.SetLearningMode(choice)
-                UIDropDownMenu_SetSelectedValue(learningMode, choice)
-                UIDropDownMenu_SetText(learningMode, L(learningModes[choice]))
-            end
-            UIDropDownMenu_AddButton(info, level)
-        end
+    local learningCheck = CreateFrame("CheckButton", nil, settingsPanel, "UICheckButtonTemplate")
+    learningCheck:SetSize(28, 28)
+    learningCheck:SetScript("OnClick", function(self)
+        ns.SpellTiming.SetLearningMode(self:GetChecked() and "on" or "off")
     end)
-    ns.Skin.Register(learningMode, "dropdown")
-    addHelpTooltip(learningMode, "Background learning",
-        "Learns local spell timings without messages. Checkpoints briefly reload the UI after leaving a dungeon with unsaved learning progress.")
+    local learningLabel = createLabel(settingsPanel, "Self-Improvement", "WoWraVoxFontHighlightSmall")
+    learningLabel:SetPoint("LEFT", learningCheck, "RIGHT", 4, 0)
+    addHelpTooltip(learningCheck, "Self-Improvement",
+        "Learns spell timings locally and uses confirmed timings when live data is unavailable.")
+    ns.Skin.Register(learningCheck, "checkbox")
+    local learningOverviewButton = CreateFrame("Button", nil, settingsPanel, "UIPanelButtonTemplate")
+    learningOverviewButton:SetSize(126, 26)
+    learningOverviewButton:SetText(L("Learning overview"))
+    ns.Skin.Register(learningOverviewButton, "button")
+    do
+        local overview
+        local function buildOverview()
+            local window = CreateFrame("Frame", "WoWraVoxLearningOverview", settingsPanel, "BackdropTemplate")
+            window:SetPoint("CENTER", UIParent, "CENTER")
+            window:SetFrameStrata("FULLSCREEN_DIALOG")
+            window:SetClampedToScreen(true)
+            window:EnableMouse(true)
+            stylePanel(window, 0.19, 0.19, 0.18)
+            window:Hide()
+            if type(UISpecialFrames) == "table" then table.insert(UISpecialFrames, "WoWraVoxLearningOverview") end
+            local heading = createLabel(window, "Self-Improvement", "GameFontNormalLarge")
+            heading:SetPoint("TOPLEFT", window, "TOPLEFT", 16, -14)
+            local close = CreateFrame("Button", nil, window, "UIPanelCloseButton")
+            close:SetPoint("TOPRIGHT", window, "TOPRIGHT", -4, -4)
+            local status = createLabel(window, "", "WoWraVoxFontHighlightSmall")
+            status:SetPoint("TOPLEFT", window, "TOPLEFT", 16, -40)
+            local checkpoint = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+            checkpoint:SetSize(24, 24)
+            checkpoint:SetPoint("TOPLEFT", window, "TOPLEFT", 12, -57)
+            local checkpointLabel = createLabel(window, "With checkpoints", "WoWraVoxFontHighlightSmall")
+            checkpointLabel:SetPoint("LEFT", checkpoint, "RIGHT", 4, 0)
+            addHelpTooltip(checkpoint, "With checkpoints",
+                "Checkpoints briefly reload the UI after leaving a dungeon with unsaved learning progress.")
+            ns.Skin.Register(checkpoint, "checkbox")
+            local refresh = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+            refresh:SetSize(104, 24)
+            refresh:SetPoint("TOPRIGHT", window, "TOPRIGHT", -16, -57)
+            refresh:SetText(L("Refresh overview"))
+            ns.Skin.Register(refresh, "button")
+            local scroll = CreateFrame("ScrollFrame", nil, window, "UIPanelScrollFrameTemplate")
+            scroll:SetPoint("TOPLEFT", window, "TOPLEFT", 16, -91)
+            scroll:SetPoint("BOTTOMRIGHT", window, "BOTTOMRIGHT", -34, 16)
+            local body = CreateFrame("Frame", nil, scroll)
+            scroll:SetScrollChild(body)
+            local text = createLabel(body, "", "WoWraVoxFontHighlightSmall")
+            text:SetPoint("TOPLEFT")
+            text:SetPoint("TOPRIGHT")
+            text:SetJustifyH("LEFT")
+            text:SetJustifyV("TOP")
+            text:SetWordWrap(true)
+            local stateLabel = { active = "Learning active", paused = "Learning paused", off = "Learning off" }
+            local finding = { new = "First measurement", pending = "First measurement",
+                confirmed = "Confirmed timing", variable = "Variable timing" }
+            local details = { aura = "Aura duration", cooldown = "Cooldown" }
+            local function appendSession(lines, title, session)
+                lines[#lines + 1] = "|cffffd269" .. L(title) .. "|r"
+                if not session then
+                    lines[#lines + 1] = L("No previous learning data.")
+                    return
+                end
+                local startedAt = tonumber(session.startedAt)
+                if startedAt and startedAt > 0 and type(date) == "function" then
+                    lines[#lines + 1] = L(session.kind or "UI load") .. " · " .. date("%Y-%m-%d %H:%M", startedAt)
+                end
+                local counts = session.counts or {}
+                lines[#lines + 1] = L("%d new · %d confirmed · %d variable"):format(
+                    counts.new or 0, counts.confirmed or 0, counts.variable or 0)
+                lines[#lines + 1] = L("%d fallback uses · %d verified · %d corrected"):format(
+                    counts.fallbackUses or 0, counts.verified or 0, counts.corrected or 0)
+                if not session.entries or #session.entries == 0 then
+                    lines[#lines + 1] = L("No learning activity yet.")
+                    return
+                end
+                for index = #session.entries, 1, -1 do
+                    local entry = session.entries[index]
+                    local name = (entry.name or L("Spell")):gsub("|", "||")
+                    local line = ("%s (#%d) · %s"):format(name, entry.spellID, L(details[entry.kind] or "Spell"))
+                    if finding[entry.state] then line = line .. " · " .. L(finding[entry.state]) end
+                    if entry.duration then line = line .. (" · %.2f s"):format(entry.duration) end
+                    if (entry.uses or 0) > 0 then
+                        line = line .. " · " .. L("%d used"):format(entry.uses)
+                        if entry.source == "legacy" then line = line .. " (" .. L("Previous cache") .. ")" end
+                    end
+                    if (entry.verified or 0) > 0 or (entry.corrected or 0) > 0 then
+                        line = line .. " · " .. L("%d verified / %d corrected"):format(entry.verified or 0, entry.corrected or 0)
+                    end
+                    if entry.lastPrediction == "corrected" and entry.predictedDuration and entry.readableDuration then
+                        line = line .. " · " .. L("%.2f s estimated, %.2f s measured"):format(
+                            entry.predictedDuration, entry.readableDuration)
+                    end
+                    lines[#lines + 1] = line
+                end
+            end
+            local function updateOverview()
+                local mode = ns.SpellTiming.GetLearningMode() or "off"
+                checkpoint:SetChecked(mode == "checkpoint")
+                checkpoint:SetEnabled(mode ~= "off")
+                status:SetText(L(stateLabel[ns.SpellTiming.GetLearningState()]))
+                local current, last = ns.SpellTiming.GetSessionStats()
+                local lines = {}
+                appendSession(lines, "Current session", current)
+                lines[#lines + 1] = ""
+                appendSession(lines, "Previous session", last)
+                text:SetText(table.concat(lines, "\n"))
+                body:SetHeight(math.max(1, text:GetStringHeight() + 6))
+                scroll:SetVerticalScroll(0)
+            end
+            checkpoint:SetScript("OnClick", function(self)
+                ns.SpellTiming.SetLearningMode(self:GetChecked() and "checkpoint" or "on")
+                updateOverview()
+            end)
+            refresh:SetScript("OnClick", updateOverview)
+            window:SetScript("OnShow", function()
+                window:SetSize(math.min(650, UIParent:GetWidth() - 32), math.min(475, UIParent:GetHeight() - 32))
+                body:SetWidth(window:GetWidth() - 50)
+                updateOverview()
+            end)
+            return window
+        end
+        learningOverviewButton:SetScript("OnClick", function()
+            overview = overview or buildOverview()
+            overview:SetShown(not overview:IsShown())
+        end)
+    end
     local debugCheck = CreateFrame("CheckButton", nil, diagnosticsControls, "UICheckButtonTemplate")
     debugCheck:SetSize(28, 28)
     local debugLabel = createLabel(diagnosticsControls, L("Debug logging"), "WoWraVoxFontHighlightSmall")
@@ -11818,9 +11927,10 @@ function ns.createSettingsPanel()
             newProfileButton:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", left, -201 - sectionShift)
             copyProfileButton:SetPoint("TOPRIGHT", settingsPanel, "TOPRIGHT", ns.Layout.RIGHT, -201 - sectionShift)
         end
-        learningLabel:ClearAllPoints()
-        learningLabel:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", ns.Layout.PAD, -239 - sectionShift)
-        ns.Layout.placeDropdown(learningMode, settingsPanel, left + 26, -230 - sectionShift, math.min(235, rowWidth - 26))
+        learningCheck:ClearAllPoints()
+        learningCheck:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", ns.Layout.PAD, -230 - sectionShift)
+        learningOverviewButton:ClearAllPoints()
+        learningOverviewButton:SetPoint("LEFT", learningLabel, "RIGHT", 18, 0)
         diagnosticsToggle:ClearAllPoints()
         diagnosticsToggle:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", ns.Layout.PAD, -273 - sectionShift)
         diagnosticsToggle:SetText(L(settingsPanel.diagnosticsExpanded and "Hide diagnostics" or "Combat diagnostics"))
@@ -11879,8 +11989,7 @@ function ns.createSettingsPanel()
 
     settingsPanel.RefreshProfileControls = function()
         local mode = ns.SpellTiming.GetLearningMode() or "off"
-        UIDropDownMenu_SetSelectedValue(learningMode, mode)
-        UIDropDownMenu_SetText(learningMode, L(learningModes[mode]))
+        learningCheck:SetChecked(mode ~= "off")
         local profiles = ns.Profiles.GetProfiles()
         wipe(profileList)
         for _, profile in ipairs(profiles) do
