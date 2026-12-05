@@ -62,8 +62,17 @@ function frameMethods.Hide(self)
     if was and self.scripts.OnHide then self.scripts.OnHide(self) end
 end
 function frameMethods.IsShown(self) return self.shown end
+function frameMethods.SetShown(self, shown) if shown then self:Show() else self:Hide() end end
 function frameMethods.SetEnabled(self, value) self.enabled = value and true or false end
 function frameMethods.EnableMouse(self, value) self.mouse = value and true or false end
+function frameMethods.SetMouseClickEnabled(self, value) self.mouse = value end
+function frameMethods.SetMouseMotionEnabled(self, value) self.motion = value end
+function frameMethods.IsMouseOver(self) return self.hovered == true end
+function frameMethods.SetSize(self, width, height) self.width, self.height = width, height end
+function frameMethods.SetBackdropColor(self, _, _, _, alpha) self.bgAlpha = alpha end
+function frameMethods.SetBackdropBorderColor(self, _, _, _, alpha) self.borderAlpha = alpha end
+function frameMethods.Play(self) self.playing = true end
+function frameMethods.Stop(self) self.playing = false end
 function frameMethods.SetAlpha(self, value) self.alpha = value end
 function frameMethods.SetHeight(self, value) self.height = value end
 function frameMethods.SetText(self, value) self.text = value end
@@ -133,7 +142,10 @@ local rec = Recorder.current
 check("/wvrec starts a recording", Recorder.IsRecording() and rec ~= nil and Recorder.last == nil)
 check("events registered while recording", Recorder.frame.events.UNIT_SPELLCAST_SUCCEEDED and Recorder.frame.events.UNIT_AURA
     and Recorder.frame.events.SPELL_UPDATE_COOLDOWN)
-check("small window is shown and click-through", x.mini.shown and x.mini.mouse == false)
+check("the recording starts with only a blinking dot and keeps clicks on the world",
+    x.mini.shown and x.mini.dot.blink.playing and x.mini.width == 21 and x.mini.bgAlpha == 0
+    and x.mini.borderAlpha == 0 and not x.mini.label.shown and not x.mini.stop.shown
+    and x.mini.mouse == false and x.mini.motion)
 check("starting twice is refused", Recorder.Start() == false and Recorder.current == rec)
 check("CDM signal is wrapped", ns._Aura.cdmSignal ~= originalCDM)
 
@@ -257,10 +269,21 @@ check("cooldown event without a public spell ID is ignored", rec.errors == 0)
 for id = 5101, 5108 do cast(id, nextGUID()) end
 check("ring shows newest first", x.ringEntry(rec, 1).spellID == 5108 and x.ringEntry(rec, 6).spellID == 5103)
 check("ring is capped at its size", x.ringEntry(rec, 7) == nil and rec.ringCount == Recorder.ringSize)
+check("recording keeps collecting while the preview is collapsed", not x.mini.icons[1].shown)
+x.mini.hovered = true
+x.mini.scripts.OnEnter()
 local shownIcons = 0
 for _, icon in ipairs(x.mini.icons) do if icon.shown then shownIcons = shownIcons + 1 end end
 check("small window shows ringSize icons", shownIcons == Recorder.ringSize and x.mini.icons[1].texture == x.unknownIcon
-    and x.mini.label.text == "Recording · " .. #rec.entries)
+    and x.mini.label.text == "Recording · " .. #rec.entries and x.mini.stop.shown and x.mini.width >= 220)
+x.mini.scripts.OnLeave()
+advance(0)
+check("moving to Stop keeps the preview open", x.mini.stop.shown and x.mini.expanded)
+x.mini.hovered = false
+x.mini.stop.scripts.OnLeave()
+advance(0)
+check("leaving the preview collapses it without stopping the recording",
+    not x.mini.expanded and x.mini.dot.blink.playing and Recorder.current == rec)
 
 -- Entry cap
 Recorder.Stop()
@@ -293,13 +316,16 @@ auraEvent({ addedAuras = { { spellId = 9001, name = "Stacky", icon = 9, applicat
 auraEvent({ addedAuras = { { spellId = SECRET } } })
 check("show while recording is refused", Recorder.Show() == false and lastChat():find("Still recording", 1, true))
 local originalAfterStop = ns._Aura.cdmSignal
+x.mini.hovered = true
+x.mini.scripts.OnEnter()
+x.mini.hovered = false
 x.mini.stop:Click()
 local win = x.win
 check("stop ends the recording and keeps the result", not Recorder.IsRecording() and Recorder.last == rec and rec.stoppedAt)
 check("recording event is gone while passive aura observation stays registered",
     Recorder.frame.events.SPELL_UPDATE_COOLDOWN == nil and Recorder.frame.events.UNIT_AURA == true
     and ns._Aura.cdmSignal == originalCDM and originalAfterStop ~= originalCDM)
-check("small window hidden, large window shown", not x.mini.shown and win.shown)
+check("small window hidden, blink stopped and large window shown", not x.mini.shown and not x.mini.dot.blink.playing and win.shown)
 check("large window is clickable and closes with Escape", win.mouse == true and UISpecialFrames[1] == "WoWraVoxRecorderWindow")
 check("one row per entry", shownRows(win) == #rec.entries and #rec.entries == 6, #rec.entries)
 check("summary line carries the counts", win.summary.text:find("6 entries", 1, true) and win.summary.text:find("2 casts", 1, true))

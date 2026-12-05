@@ -1,7 +1,7 @@
 local _, ns = ...
 
 -- Session recorder (/wvrec). Independent of every rule: while it runs it notes the player's own casts, new auras and
--- cooldown starts. A tiny window shows "Recording", a Stop button and the last few icons; after the stop one large
+-- cooldown starts. Hover the recording dot to see the count, Stop and recent icons. After the stop one large
 -- window lists everything, and a selection can go into an aura group (ns.RecorderHost, implemented by WoWraVox.lua).
 -- Event driven only (no OnUpdate). Helpers live in Recorder.x because of the 200-locals limit of a main chunk.
 
@@ -444,20 +444,18 @@ function x.registerEvents(recording)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- Small window (only the Stop button handles clicks)
+-- Recording dot and hover preview (only Stop handles clicks)
 
 function x.createMini()
     if x.mini then return x.mini end
     if not (CreateFrame and UIParent) then return nil end
     local size = Recorder.ringSize
     local frame = CreateFrame("Frame", "WoWraVoxRecorderMini", UIParent, "BackdropTemplate")
-    frame:SetSize(math.max(12 + size * 22, 220), 46)
-    frame:SetPoint("LEFT", UIParent, "LEFT", 4, -120)
+    frame:SetPoint("TOPLEFT", UIParent, "LEFT", 4, -97)
     frame:SetFrameStrata("MEDIUM")
-    frame:EnableMouse(false)
+    frame:SetMouseClickEnabled(false)
+    frame:SetMouseMotionEnabled(true)
     frame:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-    frame:SetBackdropColor(0.025, 0.03, 0.04, 0.78)
-    frame:SetBackdropBorderColor(0.75, 0.15, 0.15, 1)
     frame.dot = frame:CreateTexture(nil, "ARTWORK")
     frame.dot:SetSize(9, 9)
     frame.dot:SetPoint("TOPLEFT", frame, "TOPLEFT", 6, -6)
@@ -470,6 +468,21 @@ function x.createMini()
     frame.stop:SetText(x.L("Stop"))
     frame.stop:EnableMouse(true)
     frame.stop:SetScript("OnClick", function() Recorder.Stop() end)
+    frame:SetScript("OnEnter", function()
+        if Recorder.current then x.setMiniExpanded(true) end
+    end)
+    local function onLeave()
+        local rec = Recorder.current
+        if not rec then return end
+        -- Moving between the panel and Stop can send OnLeave before the pointer settles.
+        C_Timer.After(0, function()
+            if Recorder.current == rec and frame:IsShown() and not frame:IsMouseOver() then
+                x.setMiniExpanded(false)
+            end
+        end)
+    end
+    frame:SetScript("OnLeave", onLeave)
+    frame.stop:SetScript("OnLeave", onLeave)
     frame.icons = {}
     for index = 1, size do
         local icon = frame:CreateTexture(nil, "ARTWORK")
@@ -496,7 +509,7 @@ end
 
 function x.refreshMini(rec)
     local mini = x.mini
-    if not (mini and mini:IsShown()) then return end
+    if not (mini and mini:IsShown() and mini.expanded) then return end
     mini.label:SetText(x.L("Recording") .. " · " .. #rec.entries)
     for index, icon in ipairs(mini.icons) do
         local entry = x.ringEntry(rec, index)
@@ -510,12 +523,29 @@ function x.refreshMini(rec)
     end
 end
 
-function x.showMini(rec)
+function x.setMiniExpanded(expanded)
+    local mini = x.mini
+    if mini.expanded == expanded then return end
+    mini.expanded = expanded
+    mini:SetSize(expanded and math.max(12 + Recorder.ringSize * 22, 220) or 21, expanded and 46 or 21)
+    mini:SetBackdropColor(0.025, 0.03, 0.04, expanded and 0.78 or 0)
+    mini:SetBackdropBorderColor(0.75, 0.15, 0.15, expanded and 1 or 0)
+    mini.label:SetShown(expanded)
+    mini.stop:SetShown(expanded)
+    if expanded then
+        x.refreshMini(Recorder.current)
+    else
+        for _, icon in ipairs(mini.icons) do icon:Hide() end
+    end
+end
+
+function x.showMini()
     local mini = x.createMini()
     if not mini then return end
+    x.setMiniExpanded(false)
     mini:Show()
     if mini.dot.blink then mini.dot.blink:Play() end
-    x.refreshMini(rec)
+    if mini:IsMouseOver() then x.setMiniExpanded(true) end
 end
 
 function x.hideMini()
@@ -937,7 +967,7 @@ function Recorder.Start()
     x.registerEvents(true)
     x.hookCDM(rec)
     if ns.AuraCDM and ns.AuraCDM.SampleStacks then ns.AuraCDM.SampleStacks() end
-    x.showMini(rec)
+    x.showMini()
     x.say(x.L("Recording started. Play normally; /wvrec stops it."))
     return true
 end
