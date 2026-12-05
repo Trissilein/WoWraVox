@@ -239,6 +239,14 @@ local function isActiveCooldown(cooldown, now)
         and cooldown.startTime + cooldown.duration > now + 0.12
 end
 
+local function matchesOwnCooldown(state, cooldown)
+    -- Shared and global cooldowns also appear in spell snapshots. Only a matching cast can start a run.
+    local start = cooldown.startTime
+    return (state.ownedCooldownStart and math.abs(start - state.ownedCooldownStart) <= 0.05)
+        or (state.castAt and math.abs(start - state.castAt) <= 0.5)
+        or state.cooldownHeldByCast
+end
+
 local function isActiveRule(rule)
     return rule and rule.enabled ~= false and publicInteger(rule.spellID)
         and tracking.isRuleActive and tracking.isRuleActive(rule)
@@ -258,13 +266,15 @@ local function clearDurationWatch(rule, state)
     end
 end
 
-local function finishCooldown(rule, event, state, cooldown, charges)
+local function finishCooldown(rule, event, state, cooldown, charges, superseded)
+    local owned = state.ownedCooldownStart ~= nil
+    state.ownedCooldownStart, state.castAt, state.cooldownHeldByCast = nil, nil, nil
     state.cooldownActive, state.cooldownEnd = false, nil
     state.castEstimate, state.canEstimateReady = nil, nil
     invalidateReadyTimer(state)
     cycle(rule, nil)
-    if not state.chargeTracking and readyTrigger(rule) and not state.notified then
-        clearDurationWatch(rule, state)
+    if owned and not state.chargeTracking then clearDurationWatch(rule, state) end
+    if owned and not superseded and not state.chargeTracking and readyTrigger(rule) and not state.notified then
         state.notified = true
         fire(rule, event, "offCooldown", cooldown, charges)
     else
@@ -303,8 +313,9 @@ function tracking.OnDurationCooldownDone(self)
         addDebug(rule, "OnCooldownDone", "duration-callback-rule-inactive", cooldown, charges)
         return
     end
+    if not (state.ownedCooldownStart or state.ownedChargeRecovery) then return end
     if (state.castEstimate and GetTime() - state.castEstimate < 0.25)
-        or (state.canEstimateReady and not cooldownOK and state.cooldownEnd and GetTime() < state.cooldownEnd - 0.25) then
+        or (state.ownedCooldownStart and not cooldownOK and state.cooldownEnd and GetTime() < state.cooldownEnd - 0.25) then
         addDebug(rule, "OnCooldownDone", "cast-watch-finished-before-expected-end")
         return
     end
@@ -316,11 +327,15 @@ function tracking.OnDurationCooldownDone(self)
     if chargesOK and charges and charges.available then
         processChargeSnapshot(rule, "OnCooldownDone", state, charges, cooldown, cooldownOK)
     end
-    if cooldownOK and matchesGlobalCooldown(cooldown, "SPELL_UPDATE_COOLDOWN") then
+    if cooldownOK and matchesGlobalCooldown(cooldown, "OnCooldownDone") then
         addDebug(rule, "OnCooldownDone", "global-cooldown-ignored", cooldown, charges)
         return
     end
     if cooldownOK and isActiveCooldown(cooldown, GetTime()) then
+        if not chargeRule and not matchesOwnCooldown(state, cooldown) then
+            finishCooldown(rule, "OnCooldownDone", state, cooldown, charges, true)
+            return
+        end
         state.cooldownActive = true
         state.cooldownEnd = cooldown.startTime + cooldown.duration
         if shouldScheduleReady(rule, state) then scheduleReady(rule, state) end
@@ -341,18 +356,7 @@ function tracking.OnDurationCooldownDone(self)
         end
         return
     end
-    state.cooldownActive = false
-    state.cooldownEnd = nil
-    state.castEstimate = nil
-    state.canEstimateReady = nil
-    invalidateReadyTimer(state)
-    cycle(rule, nil)
-    if not state.notified then
-        state.notified = true
-        fire(rule, "OnCooldownDone", "offCooldown", cooldown, chargesOK and charges or nil)
-    else
-        addDebug(rule, "OnCooldownDone", "duplicate-ready-callback-ignored", cooldown, charges)
-    end
+    finishCooldown(rule, "OnCooldownDone", state, cooldown, chargesOK and charges or nil)
 end
 
 local function getDurationFrame(rule)
@@ -382,10 +386,10 @@ local function shouldWatchCooldown(rule, state, event, cooldown, cooldownOK, cha
             and not (readable and charges.current >= charges.maximum)
     end
     if not readyTrigger(rule) then return false end
+    if not (state.ownedCooldownStart or state.ownedChargeRecovery) then return false end
     if cooldownOK and cooldown.isEnabled == false then return false end
-    local cooldownEvent = event == "OnCooldownDone" and "SPELL_UPDATE_COOLDOWN" or event
     if cooldownOK and isActiveCooldown(cooldown, GetTime())
-        and not matchesGlobalCooldown(cooldown, cooldownEvent) then
+        and not matchesGlobalCooldown(cooldown, event) then
         return true
     end
     -- Charge recovery itself proves a pending first usable transition. It can
@@ -460,9 +464,12 @@ processChargeSnapshot = function(rule, event, state, charges, cooldown, cooldown
     local current = charges.current
 
     if current == 0 then
+        if readyTrigger(rule) and state.castAt and GetTime() - state.castAt <= 0.5 then
+            state.ownedChargeRecovery = true
+        end
         state.notified = false
         state.chargeReadyPending = false
-    elseif readyTrigger(rule)
+    elseif readyTrigger(rule) and state.ownedChargeRecovery
         and (state.chargeReadyPending or (changed and previous == 0)) then
         clearDurationWatch(rule, state)
         invalidateReadyTimer(state)
@@ -470,6 +477,7 @@ processChargeSnapshot = function(rule, event, state, charges, cooldown, cooldown
             if not state.notified then
                 state.notified = true
                 state.chargeReadyPending = false
+                state.ownedChargeRecovery, state.castAt = nil, nil
                 fire(rule, event, "offCooldown", cooldown, charges)
             else
                 state.chargeReadyPending = false
@@ -497,11 +505,12 @@ end
 
 shouldScheduleReady = function(rule, state)
     return readyTrigger(rule)
-        and (not state.chargeTracking or state.charges == 0)
+        and (state.chargeTracking and state.charges == 0 and state.ownedChargeRecovery
+            or not state.chargeTracking and state.ownedCooldownStart)
 end
 
 local function processCooldownSnapshot(rule, event, state, cooldown, cooldownOK, charges, now)
-    if not cooldownOK then return end
+    if not cooldownOK or not (readyTrigger(rule) or startTrigger(rule)) then return end
     local globalCooldown = matchesGlobalCooldown(cooldown, event)
     if globalCooldown then
         if state.cooldownActive == nil then state.cooldownActive = false end
@@ -509,12 +518,22 @@ local function processCooldownSnapshot(rule, event, state, cooldown, cooldownOK,
         return
     end
     if cooldown.isEnabled == false then
+        if state.castAt and now - state.castAt <= 0.5 then state.cooldownHeldByCast = true end
         if state.cooldownActive == nil then state.cooldownActive = false end
         addDebug(rule, event, "cooldown-held", cooldown, charges)
         return
     end
 
     local active = isActiveCooldown(cooldown, now)
+    if active then
+        if not matchesOwnCooldown(state, cooldown) then
+            if state.ownedCooldownStart then finishCooldown(rule, event, state, cooldown, charges, true) end
+            return
+        end
+        state.ownedCooldownStart, state.cooldownHeldByCast = cooldown.startTime, nil
+    elseif state.cooldownHeldByCast then
+        state.cooldownHeldByCast, state.castAt = nil, nil
+    end
     local spellID = state.castSpellID or rule.spellID
     if active and ns.SpellTiming.UsesCharges(spellID) == false then
         ns.SpellTiming.ObserveCooldown(spellID, cooldown.startTime, cooldown.duration, cooldown.variableRate)
@@ -522,7 +541,7 @@ local function processCooldownSnapshot(rule, event, state, cooldown, cooldownOK,
     end
     if state.castEstimate and not active and now - state.castEstimate < 0.25 then return end
     state.castEstimate = nil
-    local baseline = event == "BASELINE" or not state.initialized or state.cooldownActive == nil
+    local baseline = (event == "BASELINE" and not state.cooldownActive) or not state.initialized or state.cooldownActive == nil
     if baseline then
         state.cooldownActive = active
         state.cooldownEnd = active and cooldown.startTime + cooldown.duration or nil
@@ -585,6 +604,7 @@ function tracking.CheckRule(rule, event, expectedState, expectedEnd)
     local charges, chargesOK, usesCharges = readCharges(observedSpellID)
     usesCharges = ns.SpellTiming.UsesCharges(observedSpellID, usesCharges)
     local cooldown, cooldownOK = readCooldown(observedSpellID)
+    if usesCharges == true then state.chargeTracking = true end
     if not cooldownOK or not chargesOK then
         local unavailable = {}
         if not cooldownOK then table.insert(unavailable, "cooldown") end
@@ -595,9 +615,6 @@ function tracking.CheckRule(rule, event, expectedState, expectedEnd)
         addDebug(rule, eventName, "snapshot", cooldown, charges)
     end
 
-    if eventName ~= "TIMER" then
-        refreshDurationWatch(rule, state, eventName, cooldown, cooldownOK, charges, chargesOK)
-    end
     if chargesOK and charges and charges.available then
         processChargeSnapshot(rule, eventName, state, charges, cooldown, cooldownOK)
     end
@@ -608,6 +625,9 @@ function tracking.CheckRule(rule, event, expectedState, expectedEnd)
         finishCooldown(rule, "COOLDOWN_ESTIMATE", state, cooldown, charges)
     else
         processCooldownSnapshot(rule, eventName, state, cooldown, cooldownOK, charges, GetTime())
+    end
+    if eventName ~= "TIMER" then
+        refreshDurationWatch(rule, state, eventName, cooldown, cooldownOK, charges, chargesOK)
     end
     state.initialized = true
 end
@@ -666,7 +686,16 @@ function tracking.OnCast(spellID, castGUID, rules)
                     local cooldown, cooldownOK = readCooldown(spellID)
                     local charges, chargesOK, usesCharges = readCharges(spellID)
                     usesCharges = ns.SpellTiming.UsesCharges(spellID, usesCharges)
+                    if usesCharges == true then state.chargeTracking = true end
                     local now = GetTime()
+                    if readyTrigger(rule) or startTrigger(rule) then
+                        state.castAt = now
+                        state.initialized = true
+                        if state.cooldownActive == nil then state.cooldownActive = false end
+                        if readyTrigger(rule) and chargesOK and charges.available and charges.current == 0 then
+                            processChargeSnapshot(rule, "UNIT_SPELLCAST_SUCCEEDED", state, charges, cooldown, cooldownOK)
+                        end
+                    end
                     local castDuration, durationSource
                     if rule.triggerType == "cooldown" then
                         castDuration, durationSource = tracking.GetCastCooldown(rule, spellID)
@@ -682,6 +711,7 @@ function tracking.OnCast(spellID, castGUID, rules)
                         state.canEstimateReady = true
                         state.cooldownActive, state.initialized, state.notified = true, true, false
                         state.cooldownEnd, state.castEstimate = now + castDuration, now
+                        state.ownedCooldownStart, state.cooldownHeldByCast = now, nil
                         cycle(rule, now, castDuration, true)
                         scheduleReady(rule, state)
                         addDebug(rule, "UNIT_SPELLCAST_SUCCEEDED", "cast-estimate:" .. durationSource, cooldown, charges)
@@ -692,10 +722,8 @@ function tracking.OnCast(spellID, castGUID, rules)
                                 tracking.CheckRule(rule, "CAST_COOLDOWN")
                             end
                         end)
-                    elseif castDuration and realCooldown then
+                    elseif (readyTrigger(rule) or startTrigger(rule)) and (realCooldown or cooldownOK and not cooldown.isEnabled) then
                         state.canEstimateReady = canEstimate
-                        if state.cooldownActive == nil then state.cooldownActive = false end
-                        state.initialized = true
                         processCooldownSnapshot(rule, "UNIT_SPELLCAST_SUCCEEDED", state, cooldown, true, charges, now)
                     end
                     if readyTrigger(rule) or rule.triggerType == "chargeGained" then

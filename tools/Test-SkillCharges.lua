@@ -200,12 +200,69 @@ setCharges(1001, 1, 2)
 tracking.OnCast(1001, "guid-1", rules)
 check("cast arms the recharge watcher", tracking.durationFrames[gain].watchState ~= nil)
 
--- Other triggers are unaffected: offCooldown keeps its own cooldown watcher and own announcement.
+-- Cooldown and Ready notifications require a matching cast, even when Blizzard shows a running cooldown.
+reset()
+local unused = makeRule("unused", 2901, "cooldown")
+rules = { unused }
+now = 5
+cooldownData[2901] = { startTime = 5, duration = 8, isEnabled = true, isOnGCD = false }
+scan(rules, "BASELINE")
+check("an unused cooldown does not arm a native completion callback", not finishRecharge(unused))
+now = 14
+cooldownData[2901] = nil
+scan(rules, "SPELL_UPDATE_COOLDOWN")
+check("an unused spell that was already on cooldown stays silent when it becomes ready", #notices == 0)
+local used = makeRule("used", 2902, "cooldown")
+rules = { unused, used }
+now = 20
+tracking.OnCast(2902, "only-own-cast", rules)
+cooldownData[2901] = { startTime = 20, duration = 8, isEnabled = true, isOnGCD = false }
+cooldownData[2902] = cooldownData[2901]
+scan(rules, "SPELL_UPDATE_COOLDOWN")
+check("a shared cooldown arms only the spell that was cast", #notices == 1 and notices[1].id == "used"
+    and not tracking.durationFrames[unused] and tracking.durationFrames[used].watchState ~= nil)
+now = 29
+cooldownData[2901], cooldownData[2902] = nil, nil
+scan(rules, "SPELL_UPDATE_COOLDOWN")
+check("identical snapshots yield exactly one Ready for the own spell", #notices == 2 and notices[2].id == "used"
+    and notices[2].cause == "offCooldown" and not finishRecharge(used))
+now = 30
+tracking.OnCast(2902, "own-cast-before-shared", rules)
+cooldownData[2902] = { startTime = 30, duration = 8, isEnabled = true, isOnGCD = false }
+scan(rules, "SPELL_UPDATE_COOLDOWN")
+now = 35
+cooldownData[2902] = { startTime = 35, duration = 20, isEnabled = true, isOnGCD = false }
+scan(rules, "SPELL_UPDATE_COOLDOWN")
+now = 56
+cooldownData[2902] = nil
+scan(rules, "SPELL_UPDATE_COOLDOWN")
+check("a later shared cooldown cannot inherit ownership from an earlier cast", #notices == 3 and not finishRecharge(used))
+
+reset()
+local delayed = makeRule("held", 2903, "cooldown")
+rules = { delayed }
+now = 65
+cooldownData[2903] = { startTime = now, duration = 0, isEnabled = false }
+tracking.OnCast(2903, "own-cast-before-hold", rules)
+now = 78
+cooldownData[2903] = { startTime = now, duration = 12, isEnabled = true, isOnGCD = false }
+scan(rules, "SPELL_UPDATE_COOLDOWN")
+now = 91
+cooldownData[2903] = nil
+scan(rules, "SPELL_UPDATE_COOLDOWN")
+check("an own cast can start its cooldown later after a confirmed hold",
+    #notices == 2 and notices[1].cause == "onCooldown" and notices[2].cause == "offCooldown")
+
 reset()
 local solo = makeRule("solo", 2001, "offCooldown")
 rules = { solo }
 setCharges(2001, 0, 2)
 scan(rules, "BASELINE")
+setCharges(2001, 1, 2)
+scan(rules)
+check("recharging an unowned spell does not announce Ready", #notices == 0 and not finishRecharge(solo))
+setCharges(2001, 0, 2)
+tracking.OnCast(2001, "own-last-charge", rules)
 check("offCooldown keeps the cooldown duration", durationCalls.cooldown > 0 and durationCalls.charge == 0)
 setCharges(2001, 1, 2)
 scan(rules)
@@ -326,6 +383,7 @@ rules = { cyc, onlyOn }
 scan(rules, "BASELINE")
 check("idle spell: no cycle", #cycles == 0)
 now = 10
+tracking.OnCast(3001, "owned-timeline", rules)
 cooldownData[3001] = { startTime = 10, duration = 30, isEnabled = true, isOnGCD = false }
 cooldownData[3002] = { startTime = 10, duration = 30, isEnabled = true, isOnGCD = false }
 scan(rules, "SPELL_UPDATE_COOLDOWN")
@@ -344,6 +402,7 @@ local both = makeRule("both", 4001, "cooldown")
 rules = { both }
 scan(rules, "BASELINE")
 now = 5
+tracking.OnCast(4001, "owned-cooldown", rules)
 cooldownData[4001] = { startTime = 5, duration = 20, isEnabled = true, isOnGCD = false }
 scan(rules, "SPELL_UPDATE_COOLDOWN")
 check("Cooldown trigger announces the start", #notices == 1 and notices[1].cause == "onCooldown")
@@ -373,6 +432,7 @@ check("Holy Shield says Ready once on confirmed native completion",
     #notices == 2 and notices[2].cause == "offCooldown" and cycles[#cycles].start == nil)
 scan({shield}, "SPELL_UPDATE_COOLDOWN")
 check("a second cooldown event does not repeat the Holy Shield alert", #notices == 2)
+
 do
     local timers = {}
     local function advance(target)
