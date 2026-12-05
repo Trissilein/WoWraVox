@@ -650,7 +650,7 @@ do
     check("a changed build cannot use a previous cooldown sample", not timing.Cooldown({}, 4011))
     character = "Player-2"
     talentBuild = "loadout-one"
-    timing.WorldEntered("none", function() return true end, function() end, true, false)
+    timing.WorldEntered("none", true, false)
     timing.RefreshContext()
     check("another character does not inherit measurements", not timing.Cooldown({}, 4011))
 
@@ -674,7 +674,7 @@ do
             and (not offCurrent or (offCurrent.counts.new or 0) == priorOffNew))
 
     timing.SetLearningMode("on")
-    timing.WorldEntered("none", function() return true end, function() end, true, false)
+    timing.WorldEntered("none", true, false)
     local priorAuraStats = timing.GetSessionStats()
     local priorAuraNew = priorAuraStats.counts.new
     local firstAura = timing.ObserveAuraDuration(4012, 10, 660, 7001, "player")
@@ -685,7 +685,7 @@ do
     check("one distinct aura application stays pending and cannot reuse legacy cache",
         firstAura == "pending" and pendingAura and pendingEffect == nil and sameApplication == nil
             and select(3, timing.AuraDurationStatus(4012)) == true)
-    timing.WorldEntered("none", function() return true end, function() end, false, true)
+    timing.WorldEntered("none", false, true)
     local afterReload = timing.ObserveAuraDuration(4012, 10, 660, 7001, "player")
     local remappedInstance = timing.ObserveAuraDuration(4012, 10, 660, 7003, "player")
     check("same active aura after UI reload does not confirm second sample", afterReload == false and remappedInstance == false
@@ -723,11 +723,11 @@ do
             and metrics.counts.corrected == 1)
     local priorSessionID = metrics.id
     local priorFallbackCount = metrics.counts.fallbackUses
-    timing.WorldEntered("none", function() return true end, function() end, false, true)
+    timing.WorldEntered("none", false, true)
     local reloadedStats = timing.GetSessionStats()
     check("a same-character UI reload preserves its current learning report",
         reloadedStats.id == priorSessionID and reloadedStats.counts.fallbackUses == priorFallbackCount)
-    timing.WorldEntered("none", function() return true end, function() end, true, false)
+    timing.WorldEntered("none", true, false)
     local loginStats, lastLoginStats = timing.GetSessionStats()
     check("a new game login rotates the previous report",
         loginStats.id ~= priorSessionID and loginStats.counts.fallbackUses == 0
@@ -736,34 +736,28 @@ do
             and lastLoginStats.counts.fallbackUses == priorFallbackCount)
     ns.MarkerTimers, ns.fixedSpellTimings = oldMarkerTimers, oldFixed
 
-    now = 620
-    local reloads, safe = 0, false
-    local function canReload() return safe end
-    local function reload() reloads = reloads + 1 end
-    timing.WorldEntered("party", canReload, reload)
-    timing.WorldEntered("none", canReload, reload)
-    check("silent learning alone never schedules a UI reload", #timers == 0)
+    timing.WorldEntered("party")
+    check("silent learning never requests a dungeon save reminder",
+        not timing.WorldEntered("none") and #timers == 0)
     timing.SetLearningMode("checkpoint")
-    timing.WorldEntered("party", canReload, reload)
-    timing.WorldEntered("none", canReload, reload)
-    advance(625)
-    check("an opted-in checkpoint waits through an unsafe moment", reloads == 0 and #timers == 1)
-    safe = true
-    advance(630)
-    check("the checkpoint runs once when it is safe", reloads == 1 and #timers == 0)
-    timing.WorldEntered("party", canReload, reload)
-    timing.WorldEntered("none", canReload, reload)
-    timing.WorldEntered("party", canReload, reload)
-    advance(638)
-    check("another world transition cancels the queued reload", reloads == 1)
-    timing.WorldEntered("none", canReload, reload)
+    check("entering a dungeon never requests a save reminder", not timing.WorldEntered("party"))
+    check("an opted-in dungeon exit with learning progress requests a reminder and schedules no timer",
+        timing.WorldEntered("none") and #timers == 0)
+    timing.WorldEntered("party")
+    check("further dungeon exits stay quiet until there is new progress", not timing.WorldEntered("none"))
+    timing.ObserveCooldown(4019, now, 7, false)
+    timing.WorldEntered("party")
     timing.ToggleLearningPause()
-    advance(645)
-    check("pause cancels a queued dungeon checkpoint", reloads == 1 and timing.GetLearningState() == "paused")
+    check("paused learning skips the save reminder", not timing.WorldEntered("none"))
     local generation = timing.learningRevision
     timing.ToggleLearningPause()
     check("resume keeps the selected learning mode and invalidates pre-pause samples",
         timing.IsLearning() and timing.GetLearningMode() == "checkpoint" and timing.learningRevision > generation)
+    timing.WorldEntered("party")
+    check("a manual reload does not request another reminder", not timing.WorldEntered("none", false, true))
+    timing.WorldEntered("party")
+    check("resumed learning can remind about new progress without scheduling a reload",
+        timing.WorldEntered("none") and #timers == 0)
     WoWraVoxProfilesDB, UnitGUID, GetBuildInfo, GetServerTime = oldProfiles, oldGUID, oldBuild, oldServerTime
     C_ClassTalents, C_Traits = oldClassTalents, oldTraits
     GetSpellBaseCooldown = oldBaseCooldown

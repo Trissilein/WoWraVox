@@ -5,7 +5,7 @@ ns.SpellTiming = timing
 
 local observations, chargeStates, baseCooldowns = {}, {}, {}
 local character, specialization, context, identifiedLoadout
-local dirty, lastInstance, worldGeneration = false, nil, 0
+local checkpointPending, lastInstance = false, nil
 local sessionID, sessionKind, sessionStartedAt, sessionSerial, sessionCharacter
 local MAX_METRIC_ENTRIES, MAX_METRIC_CYCLES = 32, 128
 
@@ -31,7 +31,6 @@ function timing.SetLearningMode(mode)
     if db and db.mode ~= mode then
         db.mode = mode
         if mode == "off" then db.paused = nil end
-        worldGeneration = worldGeneration + 1
         timing.learningRevision = timing.learningRevision + 1
         if timing.onLearningStateChanged then timing.onLearningStateChanged() end
     end
@@ -51,7 +50,6 @@ function timing.ToggleLearningPause()
     local state = timing.GetLearningState()
     if state == "off" then return false end
     database().paused = state == "active" or nil
-    worldGeneration = worldGeneration + 1
     timing.learningRevision = timing.learningRevision + 1
     if timing.onLearningStateChanged then timing.onLearningStateChanged() end
     return true
@@ -386,7 +384,7 @@ function timing.ObserveAuraDuration(spellID, duration, expiration, instanceID, s
     if type(entry) ~= "table" or not positiveTime(entry.duration) then
         learned[spellID] = { state = "pending", duration = duration, instanceID = instanceID, expiration = expiration }
         timing.RecordLearning(spellID, "aura", "new", duration, 1, true)
-        dirty = true
+        checkpointPending = true
         return "pending"
     end
     if math.abs(entry.duration - duration) > 0.05 then
@@ -402,7 +400,7 @@ function timing.ObserveAuraDuration(spellID, duration, expiration, instanceID, s
         learned[spellID] = { state = "confirmed", duration = duration }
         timing.RecordLearning(spellID, "aura", "confirmed", duration, 2)
     end
-    dirty = true
+    checkpointPending = true
     return learned[spellID].state
 end
 
@@ -416,7 +414,7 @@ function timing.InvalidateContext()
     if bucket then
         for id in pairs(bucket.cooldowns or {}) do bucket.cooldowns[id] = nil end
         bucket.auraLearning = nil
-        if timing.IsLearning() then dirty = true end
+        if timing.IsLearning() then checkpointPending = true end
     end
 end
 
@@ -430,25 +428,17 @@ end
 function timing.LearnEffect(spellID, duration, learned)
     if not timing.IsLearning() or type(learned) ~= "table" or not positiveTime(duration) then return end
     local before = learned[spellID]
-    if ns.MarkerTimers.Learn(learned, spellID, duration) and learned[spellID] ~= before then dirty = true end
+    if ns.MarkerTimers.Learn(learned, spellID, duration) and learned[spellID] ~= before then checkpointPending = true end
 end
 
-function timing.WorldEntered(instance, canReload, reload, isInitialLogin, isReloadingUI)
+function timing.WorldEntered(instance, isInitialLogin, isReloadingUI)
     beginSession(isInitialLogin, isReloadingUI)
     local exitedDungeon = lastInstance == "party" and instance == "none"
     lastInstance = instance
-    worldGeneration = worldGeneration + 1
-    if not exitedDungeon or not dirty or not timing.IsLearning() or timing.GetLearningMode() ~= "checkpoint" then return end
-    local generation = worldGeneration
-    local function checkpoint(attempt)
-        if generation ~= worldGeneration or timing.GetLearningMode() ~= "checkpoint" then return end
-        if not canReload() then
-            if attempt < 6 then C_Timer.After(5, function() checkpoint(attempt + 1) end) end
-            return
-        end
-        if reload then reload() end
-    end
-    C_Timer.After(5, function() checkpoint(1) end)
+    if isInitialLogin or isReloadingUI or not exitedDungeon or not checkpointPending
+        or not timing.IsLearning() or timing.GetLearningMode() ~= "checkpoint" then return false end
+    checkpointPending = false
+    return true
 end
 
 function timing.UsesCharges(spellID, readable)
@@ -481,7 +471,7 @@ function timing.ObserveCooldown(spellID, start, duration, variable)
         if saved then
             saved[spellID] = { duration = sample.duration, observedAt = sample.observedAt,
                 stable = sample.stable, variable = sample.variable }
-            dirty = true
+            checkpointPending = true
         end
     end
     return sample.variable == true

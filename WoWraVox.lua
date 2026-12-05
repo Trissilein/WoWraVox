@@ -5345,10 +5345,10 @@ end
 
 if StaticPopupDialogs then
     StaticPopupDialogs["WOWRAVOX_BACKGROUND_LEARNING"] = {
-        text = L("Enable Self-Improvement? WoWraVox learns spell timings as you play and uses confirmed timings when live data is unavailable. WoW saves progress when you log out or reload. Optional dungeon checkpoints briefly reload the UI when you leave a dungeon."),
+        text = L("Enable Self-Improvement? WoWraVox learns spell timings as you play and uses confirmed timings when live data is unavailable. WoW saves progress when you log out or use /reload. You can enable a reminder after dungeons."),
         button1 = L("Enable"),
         button2 = L("Off"),
-        button3 = L("With checkpoints"),
+        button3 = L("Save reminder"),
         OnAccept = function() ns.SpellTiming.SetLearningMode("on") end,
         OnCancel = function(_, _, reason)
             if reason == "clicked" then ns.SpellTiming.SetLearningMode("off") end
@@ -11734,10 +11734,10 @@ function ns.createSettingsPanel()
             local checkpoint = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
             checkpoint:SetSize(24, 24)
             checkpoint:SetPoint("TOPLEFT", window, "TOPLEFT", 12, -57)
-            local checkpointLabel = createLabel(window, "With checkpoints", "WoWraVoxFontHighlightSmall")
+            local checkpointLabel = createLabel(window, "Save reminder", "WoWraVoxFontHighlightSmall")
             checkpointLabel:SetPoint("LEFT", checkpoint, "RIGHT", 4, 0)
-            addHelpTooltip(checkpoint, "With checkpoints",
-                "Checkpoints briefly reload the UI after leaving a dungeon with unsaved learning progress.")
+            addHelpTooltip(checkpoint, "Save reminder",
+                "After a dungeon with new learning progress, a chat message reminds you to save with /reload or by logging out.")
             ns.Skin.Register(checkpoint, "checkbox")
             local refresh = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
             refresh:SetSize(104, 24)
@@ -12546,19 +12546,10 @@ function ns.onEvent(self, event, ...)
     elseif event == "PLAYER_ENTERING_WORLD" then
         local isInitialLogin, isReloadingUI = ...
         local instance = IsInInstance and select(2, IsInInstance())
-        ns.SpellTiming.WorldEntered(instance, function()
-            if InCombatLockdown and InCombatLockdown() then return false end
-            if IsInInstance and IsInInstance() then return false end
-            if (optionsFrame and optionsFrame:IsShown()) or (GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()) then return false end
-            if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return false end
-            if UnitOnTaxi and UnitOnTaxi("player") then return false end
-            if (MovieFrame and MovieFrame:IsShown()) or (CinematicFrame and CinematicFrame:IsShown()) then return false end
-            if UnitCastingInfo and UnitCastingInfo("player") then return false end
-            if UnitChannelInfo and UnitChannelInfo("player") then return false end
-            if not GetUnitSpeed then return true end
-            local speed = GetUnitSpeed("player")
-            return ns._Aura.isPublicTime(speed) and speed == 0
-        end, ns.reloadUI, isInitialLogin, isReloadingUI)
+        if ns.SpellTiming.WorldEntered(instance, isInitialLogin, isReloadingUI) and DEFAULT_CHAT_FRAME then
+            DEFAULT_CHAT_FRAME:AddMessage("|cffd8b65aWoWraVox:|r " ..
+                L("New spell timings learned. Use /reload or log out to save them."))
+        end
         ns.SpellTiming.RefreshContext()
         ns.MaybeAskAboutSpellLearning()
         local load = ns.Prof.load
