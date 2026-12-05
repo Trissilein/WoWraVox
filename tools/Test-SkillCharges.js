@@ -19,6 +19,10 @@ const skill = fs.readFileSync(skillPath, "utf8").replace(
   "local _, ns = addonName, addonNamespace",
 );
 const harness = fs.readFileSync(harnessPath, "utf8");
+const timing = fs.readFileSync(path.join(root, "SpellTiming.lua"), "utf8").replace(
+  /^local _, ns = \.\.\.$/m,
+  "local _, ns = addonName, addonNamespace",
+);
 const forever = fs.readFileSync(path.join(root, "FlavorCamelot.lua"), "utf8").replace(
   /^local _, ns = \.\.\.$/m,
   "local _, ns = addonName, addonNamespace",
@@ -26,6 +30,7 @@ const forever = fs.readFileSync(path.join(root, "FlavorCamelot.lua"), "utf8").re
 const source = [
   "local addonName = 'WoWraVox'",
   "local addonNamespace = {}",
+  "do", timing, "end",
   skill,
   forever,
   harness,

@@ -20,6 +20,7 @@ LogStore.lua
 TTSDuck.lua
 SkinData.lua
 Skin.lua
+SpellTiming.lua
 SkillTracking.lua
 Recorder.lua
 AuraPresets.lua

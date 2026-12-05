@@ -95,6 +95,7 @@ end, function(key) return key end)
 
 local function reset()
     tracking.ResetAll()
+    ns.SpellTiming.ResetObservations()
     now = 0
     notices = {}
     chargeData = {}
@@ -440,5 +441,69 @@ do
     advance(109)
     check("disabling a rule cancels its pending estimated Ready", #notices == 1)
 
+    reset()
+    timers, cycles = {}, {}
+    local oldBaseCooldown = GetSpellBaseCooldown
+    GetSpellBaseCooldown = function(id) if id == 4007 then return 12000, 1500 end end
+    local generic = makeRule("uncatalogued", 4007, "cooldown")
+    cooldownData[4007] = "SECRET"
+    now = 200
+    tracking.OnCast(4007, "generic-cast", { generic })
+    advance(212.1)
+    check("an unlisted non-charge spell uses the client's base cooldown from the first confirmed cast",
+        #notices == 2 and notices[2].event == "COOLDOWN_ESTIMATE" and cycles[1].duration == 12)
+
+    reset()
+    timers, cycles = {}, {}
+    chargeData[4007] = { maxCharges = 2, currentCharges = "SECRET" }
+    now = 300
+    tracking.OnCast(4007, "charge-cast", { generic })
+    advance(313)
+    check("a known maximum excludes charged spells even when the remaining charges are secret", #notices == 0)
+
+    reset()
+    timers, cycles = {}, {}
+    generic.spellID = 4008
+    cooldownData[4008] = { startTime = 350, duration = 7, isEnabled = true, isOnGCD = false }
+    now = 350
+    tracking.OnCast(4008, "observed-first-own-cast", { generic })
+    now = 351
+    scan({ generic }, "SPELL_UPDATE_COOLDOWN")
+    scan({ generic }, "SPELL_UPDATE_COOLDOWN")
+    check("repeated scans of one cooldown do not count as separate observations", not tracking.GetCastCooldown(generic, 4008))
+    cooldownData[4008] = { startTime = 359, duration = 1.5, isEnabled = true, isOnGCD = true }
+    now = 359
+    scan({ generic }, "SPELL_UPDATE_COOLDOWN")
+    check("a global cooldown is ignored when learning a fixed duration", not tracking.GetCastCooldown(generic, 4008))
+    cooldownData[4008] = { startTime = 360, duration = 7, isEnabled = true, isOnGCD = false }
+    now = 360
+    tracking.OnCast(4008, "observed-second-own-cast", { generic })
+    now = 361
+    scan({ generic }, "SPELL_UPDATE_COOLDOWN")
+    check("two independent consistent cooldowns teach an unlisted spell", tracking.GetCastCooldown(generic, 4008) == 7)
+    cooldownData[4008] = nil
+    advance(368)
+    local beforeHiddenCast = #notices
+    cooldownData[4008] = "SECRET"
+    tracking.OnCast(4008, "learned-cast", { generic })
+    advance(375.1)
+    check("the learned duration schedules Start and Ready on a later unreadable cast",
+        #notices == beforeHiddenCast + 2 and notices[#notices].event == "COOLDOWN_ESTIMATE")
+    cooldownData[4008] = { startTime = 376, duration = 9, isEnabled = true, isOnGCD = false }
+    advance(376)
+    tracking.OnCast(4008, "observed-variable-own-cast", { generic })
+    scan({ generic }, "SPELL_UPDATE_COOLDOWN")
+    check("a different readable duration disqualifies a learned fixed cooldown", not tracking.GetCastCooldown(generic, 4008))
+
+    reset()
+    timers, cycles = {}, {}
+    generic.spellID = 4007
+    now = 400
+    tracking.OnCast(4007, "before-talent-change", { generic })
+    ns.SpellTiming.ResetObservations()
+    advance(413)
+    check("a timing configuration change invalidates pending estimated Ready", #notices == 1)
+
+    GetSpellBaseCooldown = oldBaseCooldown
     C_Spell.GetSpellCooldownDuration = durationAPI
 end

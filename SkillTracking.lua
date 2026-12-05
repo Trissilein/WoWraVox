@@ -139,22 +139,32 @@ local function readCooldown(spellID)
     local duration, durationOK = safeField(info, "duration")
     local isEnabled, enabledOK = safeField(info, "isEnabled")
     local isOnGCD, gcdOK = safeField(info, "isOnGCD")
+    local modRate, rateOK = safeField(info, "modRate")
+    if enabledOK and isEnabled == false then
+        return { startTime = 0, duration = 0, isEnabled = false }, true
+    end
     if not (startOK and durationOK and enabledOK and safeNumber(startTime) and safeNumber(duration)
         and type(isEnabled) == "boolean") then return nil, false end
     if not gcdOK then isOnGCD = nil end
-    return { startTime = startTime, duration = duration, isEnabled = isEnabled, isOnGCD = isOnGCD }, true
+    return { startTime = startTime, duration = duration, isEnabled = isEnabled, isOnGCD = isOnGCD,
+        variableRate = not rateOK or (modRate ~= nil and modRate ~= 1) }, true
 end
 
 local function readCharges(spellID)
     if not (C_Spell and C_Spell.GetSpellCharges) then return nil, false end
     local ok, info = pcall(C_Spell.GetSpellCharges, spellID)
     if not ok then return nil, false end
-    if info == nil then return { available = false }, true end
+    if info == nil then return { available = false }, true, false end
     if type(info) ~= "table" or (issecrettable and issecrettable(info)) then return nil, false end
     local current, currentOK = safeField(info, "currentCharges")
     local maximum, maximumOK = safeField(info, "maxCharges")
-    if not (currentOK and maximumOK and safeNumber(current) and safeNumber(maximum)) then return nil, false end
-    if maximum <= 0 or current < 0 or current > maximum then return { available = false }, true end
+    local usesCharges = maximumOK and safeNumber(maximum) and maximum > 0
+    if not (currentOK and maximumOK and safeNumber(current) and safeNumber(maximum)) then
+        if usesCharges then return nil, false, true end
+        return nil, false
+    end
+    if maximum <= 0 then return { available = false }, true, false end
+    if current < 0 or current > maximum then return nil, false, true end
     local cooldownStartTime, startOK = safeField(info, "cooldownStartTime")
     local cooldownDuration, durationOK = safeField(info, "cooldownDuration")
     return {
@@ -163,7 +173,7 @@ local function readCharges(spellID)
         maximum = maximum,
         cooldownStartTime = startOK and safeNumber(cooldownStartTime) and cooldownStartTime or nil,
         cooldownDuration = durationOK and safeNumber(cooldownDuration) and cooldownDuration or nil,
-    }, true
+    }, true, true
 end
 
 function tracking.HasCharges(spellID)
@@ -193,9 +203,7 @@ local function cycle(rule, startTime, duration, estimated)
 end
 
 function tracking.GetCastCooldown(rule, spellID)
-    local override = rule.durationOverride
-    if safeNumber(override) and override > 0 then return override end
-    return ns.foreverCastCooldowns and ns.foreverCastCooldowns[spellID]
+    return ns.SpellTiming.Cooldown(rule, spellID, ns.SpellTiming.UsesCharges(spellID))
 end
 
 local function invalidateReadyTimer(state)
@@ -276,7 +284,8 @@ function tracking.OnDurationCooldownDone(self)
     self.watchGeneration = nil
     local observedSpellID = state.castSpellID or rule.spellID
     local cooldown, cooldownOK = readCooldown(observedSpellID)
-    local charges, chargesOK = readCharges(observedSpellID)
+    local charges, chargesOK, usesCharges = readCharges(observedSpellID)
+    usesCharges = ns.SpellTiming.UsesCharges(observedSpellID, usesCharges)
     if isActiveRule(rule) and rule.triggerType == "chargeGained" then
         if chargesOK and charges and charges.available then
             -- Readable: fires only on a real increase, so a parallel SPELL_UPDATE_CHARGES cannot double it.
@@ -303,7 +312,7 @@ function tracking.OnDurationCooldownDone(self)
         addDebug(rule, "OnCooldownDone", "cooldown-held", cooldown, charges)
         return
     end
-    local chargeRule = state.chargeTracking == true or (chargesOK and charges and charges.available)
+    local chargeRule = state.chargeTracking == true or usesCharges == true
     if chargesOK and charges and charges.available then
         processChargeSnapshot(rule, "OnCooldownDone", state, charges, cooldown, cooldownOK)
     end
@@ -506,6 +515,11 @@ local function processCooldownSnapshot(rule, event, state, cooldown, cooldownOK,
     end
 
     local active = isActiveCooldown(cooldown, now)
+    local spellID = state.castSpellID or rule.spellID
+    if active and ns.SpellTiming.UsesCharges(spellID) == false then
+        ns.SpellTiming.ObserveCooldown(spellID, cooldown.startTime, cooldown.duration, cooldown.variableRate)
+        if cooldown.variableRate then state.canEstimateReady = nil end
+    end
     if state.castEstimate and not active and now - state.castEstimate < 0.25 then return end
     state.castEstimate = nil
     local baseline = event == "BASELINE" or not state.initialized or state.cooldownActive == nil
@@ -568,7 +582,8 @@ function tracking.CheckRule(rule, event, expectedState, expectedEnd)
 
     local eventName = event or "BASELINE"
     local observedSpellID = state.castSpellID or rule.spellID
-    local charges, chargesOK = readCharges(observedSpellID)
+    local charges, chargesOK, usesCharges = readCharges(observedSpellID)
+    usesCharges = ns.SpellTiming.UsesCharges(observedSpellID, usesCharges)
     local cooldown, cooldownOK = readCooldown(observedSpellID)
     if not cooldownOK or not chargesOK then
         local unavailable = {}
@@ -587,6 +602,7 @@ function tracking.CheckRule(rule, event, expectedState, expectedEnd)
         processChargeSnapshot(rule, eventName, state, charges, cooldown, cooldownOK)
     end
 
+    if usesCharges == true or state.estimateRevision ~= ns.SpellTiming.revision then state.canEstimateReady = nil end
     if eventName == "TIMER" and state.cooldownActive and state.canEstimateReady and not state.chargeTracking
         and (not cooldownOK or (cooldown.isEnabled and matchesGlobalCooldown(cooldown, eventName))) then
         finishCooldown(rule, "COOLDOWN_ESTIMATE", state, cooldown, charges)
@@ -603,7 +619,20 @@ end
 
 function tracking.OnCast(spellID, castGUID, rules)
     if castGUID ~= nil and issecretvalue and issecretvalue(castGUID) then castGUID = nil end
-    if not publicInteger(spellID) or type(rules) ~= "table" then return end
+    if not publicInteger(spellID) then return end
+    local castAt, revision = GetTime(), ns.SpellTiming.revision
+    -- Sample even before a rule exists. A newer cast or an older running cooldown is not this observation.
+    C_Timer.After(0.15, function()
+        if revision ~= ns.SpellTiming.revision then return end
+        local _, _, usesCharges = readCharges(spellID)
+        if ns.SpellTiming.UsesCharges(spellID, usesCharges) ~= false then return end
+        local cooldown, ok = readCooldown(spellID)
+        if ok and isActiveCooldown(cooldown, GetTime()) and math.abs(cooldown.startTime - castAt) <= 0.25
+            and not matchesGlobalCooldown(cooldown, "CAST_COOLDOWN") then
+            ns.SpellTiming.ObserveCooldown(spellID, cooldown.startTime, cooldown.duration, cooldown.variableRate)
+        end
+    end)
+    if type(rules) ~= "table" then rules = {} end
     for _, rule in ipairs(rules) do
         if rule.spellID == spellID or (rule.allRanks and ns.SpellRanks and ns.SpellRanks.SameFamily(rule.spellID, spellID)) then
             if not isActiveRule(rule) then
@@ -615,13 +644,17 @@ function tracking.OnCast(spellID, castGUID, rules)
                     state.lastCastGUID = castGUID
                     state.castSpellID = spellID
                     local cooldown, cooldownOK = readCooldown(spellID)
-                    local charges, chargesOK = readCharges(spellID)
+                    local charges, chargesOK, usesCharges = readCharges(spellID)
+                    usesCharges = ns.SpellTiming.UsesCharges(spellID, usesCharges)
                     local now = GetTime()
-                    local castDuration = rule.triggerType == "cooldown" and tracking.GetCastCooldown(rule, spellID)
+                    local castDuration, durationSource
+                    if rule.triggerType == "cooldown" then
+                        castDuration, durationSource = tracking.GetCastCooldown(rule, spellID)
+                    end
                     local realCooldown = cooldownOK and isActiveCooldown(cooldown, now)
                         and not matchesGlobalCooldown(cooldown, "UNIT_SPELLCAST_SUCCEEDED")
-                    local canEstimate = castDuration and not state.chargeTracking
-                        and not (chargesOK and charges and charges.available)
+                    local canEstimate = castDuration and not state.chargeTracking and usesCharges ~= true
+                    if canEstimate then state.estimateRevision = ns.SpellTiming.revision end
                     if canEstimate
                         and (not state.cooldownActive or (state.cooldownEnd and now >= state.cooldownEnd)
                             or (state.castEstimate and now - state.castEstimate > 0.25))
@@ -631,6 +664,7 @@ function tracking.OnCast(spellID, castGUID, rules)
                         state.cooldownEnd, state.castEstimate = now + castDuration, now
                         cycle(rule, now, castDuration, true)
                         scheduleReady(rule, state)
+                        addDebug(rule, "UNIT_SPELLCAST_SUCCEEDED", "cast-estimate:" .. durationSource, cooldown, charges)
                         fire(rule, "UNIT_SPELLCAST_SUCCEEDED", "onCooldown", cooldown, charges)
                         -- Spell cooldown data can lag behind the successful cast by a frame.
                         C_Timer.After(0.15, function()

@@ -3080,6 +3080,19 @@ do
         GetCurrentKeyBoardFocus = oldFocus
     end
 
+    do
+        local oldFixed = ns.fixedSpellTimings
+        ns.fixedSpellTimings = { [92005] = { cooldown = 24, effect = 8 }, [92006] = { cooldown = 18 } }
+        local duration, estimated = ns.SpellTiming.Effect({}, 92005, nil, {})
+        check("fixed effect duration and cooldown are independent", duration == 8 and estimated
+            and ns.SpellTiming.Cooldown({}, 92005, false) == 24 and not ns.SpellTiming.Effect({}, 92006, nil, {}))
+        duration, estimated = ns.SpellTiming.Effect({ durationOverride = 9 }, 92005, 10, { [92005] = 11 })
+        check("readable aura duration wins over a saved observation, override and catalog", duration == 10 and not estimated)
+        duration, estimated = ns.SpellTiming.Effect({}, 92007, nil, { [92007] = 11 })
+        check("an unlisted effect reuses its previously observed duration", duration == 11 and estimated)
+        ns.fixedSpellTimings = oldFixed
+    end
+
     -- Generic stack thresholds are per aura instance, silent on baseline, and only accept fresh CDM counts.
     do
         local oldDB, oldQueue, oldNow = WoWraVoxDB, ns._Aura.queueTTS, now

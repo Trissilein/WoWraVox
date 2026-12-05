@@ -14,6 +14,8 @@ const profiles = readModule("Profiles.lua", /^local _, ns = \.\.\.$/m,
   "local _, ns = addonName, addonNamespace");
 const skills = readModule("SkillTracking.lua", /^local _, ns = \.\.\.$/m,
   "local _, ns = addonName, addonNamespace");
+const timing = readModule("SpellTiming.lua", /^local _, ns = \.\.\.$/m,
+  "local _, ns = addonName, addonNamespace");
 const source = readModule("WoWraVox.lua", /^local addonName, ns = \.\.\.$/m,
   "local addonName, ns = addonName, addonNamespace");
 const harness = fs.readFileSync(path.join(__dirname, "Test-AuraPresetImport.lua"), "utf8");
@@ -84,6 +86,7 @@ const program = [
   "do", defaults, "end",
   "do", presets, "end",
   "do", profiles, "end",
+  "do", timing, "end",
   "do", skills, "end",
   "do",
   "ns.Skin = { Data = function() return nil end, Register = function() end, SetState = function() end, SetArtShown = function() end, DropdownTextZone = function(width) return 0, width end, IsValid = function() return true end, Active = function() return 'current' end, Names = function() return { 'current' } end, Set = function() end }",

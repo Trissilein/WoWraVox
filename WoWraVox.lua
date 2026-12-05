@@ -3211,7 +3211,10 @@ function ns.updateMarkerTimers(rule, spellID, presence, expiration, readableDura
         ns.MarkerTimers.Learn(store, seenID, readableDuration)
         ns.MarkerTimers.Learn(store, spellID, readableDuration)
     end
-    local duration, estimated = ns.MarkerTimers.DurationFor(rule, spellID, readableDuration, store)
+    local duration, estimated = ns.SpellTiming.Effect(rule, seenID, readableDuration, store)
+    if not duration and seenID ~= spellID then
+        duration, estimated = ns.SpellTiming.Effect(rule, spellID, nil, store)
+    end
     estimated = estimated or estimatedTiming == true
     local estimatesDisabled = estimated
         and not (WoWraVoxDB.settings and WoWraVoxDB.settings.estimatedAuraWarnings ~= false)
@@ -3783,9 +3786,13 @@ function ns._Aura.handleCast(unit, castGUID, castSpellID)
                         if not (last and last.id == trackID and ((castGUID and last.guid == castGUID)
                             or (not castGUID and now - last.at < 0.1))) then
                             ns._Aura.lastTimelineCasts[rule] = { id = trackID, guid = castGUID, at = now }
-                            local store = ns.learnedDurations and ns.learnedDurations()
+                            local store = ns.learnedDurations()
+                            local duration = ns.SpellTiming.Effect(rule, auraID, nil, store)
+                            if not duration and auraID ~= trackID then
+                                duration = ns.SpellTiming.Effect(rule, trackID, nil, store)
+                            end
                             ns._Aura.runEvent(auraID, "CAST", { kind = "cast", event = "UNIT_SPELLCAST_SUCCEEDED",
-                                duration = ns.MarkerTimers and ns.MarkerTimers.DurationFor(rule, trackID, nil, store) }, rule)
+                                duration = duration }, rule)
                             -- A successful self-buff cast replaces the previous timing, even if the aura is secret.
                             for seenID, state in pairs(activeAuras) do
                                 local matched
@@ -3796,17 +3803,11 @@ function ns._Aura.handleCast(unit, castGUID, castSpellID)
                                     end
                                 end
                                 if matched == trackID then
-                                    local store = type(WoWraVoxProfilesDB) == "table" and WoWraVoxProfilesDB.auraDurations
-                                    local duration = state.auraDuration or tonumber(rule.durationOverride)
-                                    if not (duration and duration > 0) and type(store) == "table" then
-                                        duration = tonumber(store[trackID])
-                                        if not (duration and duration > 0) then duration = tonumber(store[seenID]) end
-                                    end
-                                    if duration and duration <= 0 then duration = nil end
                                     -- A successful cast confirms a new start, but its duration may be learned.
                                     -- Keep the estimate separate from a measured expiration.
                                     state.expirationTime = 0
-                                    state.timingEstimated = duration ~= nil
+                                    state.timingEstimated = duration ~= nil or ns._Aura.isPublicTime(state.auraDuration)
+                                        and state.auraDuration > 0
                                     state.baselineUnknown = false
                                     ns._Aura.clearAuraTiming(seenID)
                                 elseif matched and rule.oneEffect then
@@ -4120,9 +4121,17 @@ local function onUnitAuraUpdate(unit, updateInfo)
     for _, aura in ipairs(type(added) == "table" and added or ns._Aura.EMPTY) do
         local spellID, ok = safeAuraField(aura, "spellId")
         ns.tryDebugReport("NoteAura", ok and isPublicNumber(spellID) and spellID or nil, "added, id hidden")
-        if ok and isPublicNumber(spellID) then ns.ObserveSpell(spellID, "Your aura") end
-        if ok and isPublicNumber(spellID) and auraWatchBySpellID[spellID] then
-            affected[spellID] = true
+        if ok and isPublicNumber(spellID) then
+            ns.ObserveSpell(spellID, "Your aura")
+            local source = safeAuraField(aura, "sourceUnit")
+            local learnedIDs = type(WoWraVoxProfilesDB) == "table" and WoWraVoxProfilesDB.learnedSpellIDs
+            if source == "player" and learnedIDs and learnedIDs[spellID] then
+                local duration = safeAuraField(aura, "duration")
+                if ns._Aura.isPublicTime(duration) and duration > 0 then
+                    ns.MarkerTimers.Learn(ns.learnedDurations(), spellID, duration)
+                end
+            end
+            if auraWatchBySpellID[spellID] then affected[spellID] = true end
         elseif not ok then
             queueAuraSync()
         end
@@ -9187,7 +9196,7 @@ end
 -- Duration of one spell (readable is unknown out of combat here: override, else learned).
 function ns.spellDuration(rule, spellID)
     if not (rule and ns.MarkerTimers and spellID) then return nil, true end
-    return ns.MarkerTimers.DurationFor(rule, spellID, nil, ns.learnedDurations and ns.learnedDurations())
+    return ns.SpellTiming.Effect(rule, spellID, nil, ns.learnedDurations())
 end
 
 -- Reference duration of the group line: the longest known one (a single spell: its own).
@@ -12086,6 +12095,8 @@ function ns.onEvent(self, event, ...)
         self:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
         self:RegisterEvent("PLAYER_TALENT_UPDATE")
         self:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
+        pcall(self.RegisterEvent, self, "TRAIT_CONFIG_UPDATED")
+        pcall(self.RegisterEvent, self, "PLAYER_PVP_TALENT_UPDATE")
         self:RegisterUnitEvent("UNIT_AURA", "player")
         self:RegisterEvent("SPELLS_CHANGED")
         self:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
@@ -12123,6 +12134,7 @@ function ns.onEvent(self, event, ...)
             if syncStarted then load.pewSync = ns.Prof.clock() - syncStarted end
         end)
     elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
+        ns.SpellTiming.ResetObservations()
         ns.SkillTracking.CancelLearning(L("Specialization changed."), true)
         C_Timer.After(0.1, function()
             local profileOK, profileChanged = ns.Profiles.ActivateCurrent()
@@ -12131,7 +12143,14 @@ function ns.onEvent(self, event, ...)
             if settingsPanel and settingsPanel.RefreshProfileControls then settingsPanel.RefreshProfileControls() end
             if optionsFrame and optionsFrame:IsShown() then updateDetails() end
         end)
+    elseif event == "TRAIT_CONFIG_UPDATED" then
+        if C_ClassTalents and C_ClassTalents.GetActiveConfigID and (...) == C_ClassTalents.GetActiveConfigID() then
+            ns.SpellTiming.ResetObservations()
+        end
+    elseif event == "PLAYER_PVP_TALENT_UPDATE" then
+        ns.SpellTiming.ResetObservations()
     elseif event == "PLAYER_TALENT_UPDATE" or event == "ACTIVE_TALENT_GROUP_CHANGED" then
+        ns.SpellTiming.ResetObservations()
         -- Talent changes alter which presets are available.  Drop the talent cache and redraw the open preset
         -- list once per burst; the player's ticks stay (collectSelected skips entries that became unavailable).
         local presets, ui = ns.AuraPresets, ns.AuraPresetUI
@@ -12231,6 +12250,7 @@ function ns.onEvent(self, event, ...)
         queueAuraSync()
     elseif event == "PLAYER_REGEN_ENABLED" then
         queueAuraSync()
+        scanSkillRules("PLAYER_REGEN_ENABLED")
         ns.queueItemScan(0.05)
         if auraTracker.sealSyncPending then
             auraTracker.sealSyncPending = false

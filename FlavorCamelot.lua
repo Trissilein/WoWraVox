@@ -2,8 +2,10 @@
 local _, ns = ...
 ns.isForever = true
 
--- Fixed cooldowns in Forever, used after a confirmed cast if the client hides the live cooldown.
-ns.foreverCastCooldowns = {
-    [20925] = 10, [20927] = 10, [20928] = 10, [1239570] = 10, -- Holy Shield
-    [26573] = 8, [20116] = 8, [20922] = 8, [20923] = 8, [20924] = 8, -- Consecration
+-- Known timings for Forever spell ranks. Cooldowns and effect durations are independent.
+local holyShield = { cooldown = 10 }
+local consecration = { cooldown = 8, effect = 8 }
+ns.fixedSpellTimings = {
+    [20925] = holyShield, [20927] = holyShield, [20928] = holyShield, [1239570] = holyShield,
+    [26573] = consecration, [20116] = consecration, [20922] = consecration, [20923] = consecration, [20924] = consecration,
 }

@@ -39,6 +39,10 @@ const markerTimers = fs.readFileSync(path.join(root, "MarkerTimers.lua"), "utf8"
   /^local _, ns = \.\.\.$/m,
   "local _, ns = addonName, addonNamespace",
 );
+const spellTiming = fs.readFileSync(path.join(root, "SpellTiming.lua"), "utf8").replace(
+  /^local _, ns = \.\.\.$/m,
+  "local _, ns = addonName, addonNamespace",
+);
 const auraRun = fs.readFileSync(path.join(root, "AuraRun.lua"), "utf8").replace(
   /^local _, ns = \.\.\.$/m,
   "local _, ns = addonName, addonNamespace",
@@ -88,6 +92,9 @@ markers,
 "end",
 "do",
 markerTimers,
+"end",
+"do",
+spellTiming,
 "end",
 "do",
 auraRun,
