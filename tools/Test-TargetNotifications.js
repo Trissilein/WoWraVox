@@ -118,6 +118,7 @@ source,
   "end",
   "function loadSealEcho()",
   sealEcho,
+  "return estimate",
   "end",
   harness,
 ].join("\n");

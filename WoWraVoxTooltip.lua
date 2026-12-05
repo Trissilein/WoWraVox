@@ -391,7 +391,17 @@ local function stackDisplayCount(value)
     return tonumber(text:match("(%d+)"))
 end
 
-local function sampleFrameStacks(frame, displayCount, displayStatus)
+local function readStackLabel(frame)
+    if type(frame.GetApplicationsFontString) ~= "function" then return nil end
+    local ok, label = pcall(frame.GetApplicationsFontString, frame)
+    if not (ok and label and type(label.GetText) == "function") then return nil end
+    local read, value = pcall(label.GetText, label)
+    local count = read and stackDisplayCount(value)
+    -- An empty label can hide a single stack. Let the aura APIs resolve it.
+    if count and count > 0 then return count end
+end
+
+local function sampleFrameStacks(frame, displayCount, displayStatus, baselineSpellID)
     local recorder = ns.Recorder
     local echo = ns.SealEcho
     local learner = ns.AuraLearning
@@ -432,25 +442,28 @@ local function sampleFrameStacks(frame, displayCount, displayStatus)
         if id and echo.Tracks(id) then spellID = id end
     end
     if not spellID then
-        if displayStatus == "hidden" and echo and echo.ObserveHiddenCDM then
-            echo.ObserveHiddenCDM(cdmSpellIDs(frame))
-        end
         if candidates then
             echo.Trace("CDM aura " .. candidates, "spell=unknown display=" .. tostring(displayCount))
         end
         return
     end
+    if baselineSpellID and spellID ~= baselineSpellID then return end
     local auraInstanceID = publicID(field(aura, "auraInstanceID"))
     local frameInstanceID = publicID(field(frame, "auraInstanceID"))
     local instanceID = frameInstanceID or auraInstanceID
     local auraMatchesFrame = not (auraInstanceID and frameInstanceID and auraInstanceID ~= frameInstanceID)
     local auraCount = auraMatchesFrame and publicNumber(field(aura, "applications")) or nil
+    if baselineSpellID then
+        if not auraMatchesFrame then return end
+        displayCount = readStackLabel(frame)
+        if auraCount == 0 then auraCount = nil end
+    end
     local count = displayCount or auraCount
     local countSource = displayCount ~= nil and "cdm-display" or auraCount ~= nil and "aura" or "unknown"
     if count == nil and instanceID and C_UnitAuras and C_UnitAuras.GetAuraApplicationDisplayCount then
         local ok, value = pcall(C_UnitAuras.GetAuraApplicationDisplayCount, "player", instanceID, 1)
         if ok and type(value) == "string" and not (issecretvalue and issecretvalue(value)) then
-            count = value == "" and 0 or tonumber(value)
+            count = value == "" and not baselineSpellID and 0 or tonumber(value)
             if count ~= nil then countSource = "cdm-api-display" end
         end
     end
@@ -461,6 +474,15 @@ local function sampleFrameStacks(frame, displayCount, displayStatus)
             if count == nil and type(value) == "string" then count = tonumber(value) end
             if count ~= nil then countSource = "cdm-icon" end
         end
+    end
+    if baselineSpellID then
+        local expires = publicNumber(field(aura, "expirationTime"))
+        if expires and expires > 0 and expires <= GetTime() then return end
+        if count and count > 0 and count == math.floor(count) then
+            ns._Aura.observeStacks(spellID, count, instanceID, "cdm-baseline", true)
+            return true, expires
+        end
+        return
     end
     local isEcho = echo and echo.Tracks(spellID)
     local shown = displayedStacks[frame]
@@ -489,24 +511,25 @@ local function sampleFrameStacks(frame, displayCount, displayStatus)
                 countSource = "player-aura"
         end
     end
-    if displayStatus == "hidden" and observedCount == nil and echo and echo.ObserveHiddenCDM then
-        echo.ObserveHiddenCDM(cdmSpellIDs(frame), spellID)
-    end
     if recorder and type(recorder.ObserveStacks) == "function" then
         recorder.ObserveStacks(spellID, observedCount, "cdm", isEcho and instanceID ~= nil, observedInstance, countSource)
     elseif ns._Aura and ns._Aura.observeStacks then
-        ns._Aura.observeStacks(spellID, observedCount, observedInstance, countSource, false, false)
+        ns._Aura.observeStacks(spellID, observedCount, observedInstance, countSource, false)
     end
 end
 
-function ns.AuraCDM.SampleStacks()
+function ns.AuraCDM.SampleStacks(baselineSpellID)
     for _, name in ipairs(CDM_BUFF_VIEWERS) do
         local viewer = _G[name]
         local pool = viewer and viewer.itemFramePool
         if pool and type(pool.EnumerateActive) == "function" then
-            pcall(function()
-                for frame in pool:EnumerateActive() do pcall(sampleFrameStacks, frame) end
+            local ok, found, expires = pcall(function()
+                for frame in pool:EnumerateActive() do
+                    local sampled, matched, expirationTime = pcall(sampleFrameStacks, frame, nil, nil, baselineSpellID)
+                    if sampled and matched then return true, expirationTime end
+                end
             end)
+            if ok and found then return true, expires end
         end
     end
 end

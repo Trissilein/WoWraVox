@@ -2446,7 +2446,7 @@ do
         SlashCmdList = {}
         local shown = 0
         ns.showScreenText = function(_, _, text)
-            check("echo uses the existing screen output", text == "Switch seals!")
+            check("echo uses the existing screen output", text == "Switch Seals!")
             shown = shown + 1
         end
         WoWraVoxDB = { settings = {}, auras = {}, items = {}, skills = {} }
@@ -2455,6 +2455,7 @@ do
         icon.auraInstanceID = 302
         local applications = { value = "" }
         function applications:SetText(value) self.value = value end
+        function applications:GetText() return self.value end
         function icon:GetApplicationsFontString() return applications end
         function icon:GetAuraDataUnit() return unit end
         function icon:GetAuraDataCached() return {spellId = echoID, auraInstanceID = self.auraInstanceID, applications = count} end
@@ -2464,18 +2465,18 @@ do
         local oldPresets = ns.AuraPresets
         local talentSelected = true
         ns.AuraPresets = { IsTalentSelected = function(id) return id == 1310735 and talentSelected end }
-        loadSealEcho()
+        local estimate = loadSealEcho()
         frame = { OnEvent = function(_, event, unitOrLevel, update)
             if event == "UNIT_AURA" and unitOrLevel == "player" then
                 local updated = type(update) == "table" and update.updatedAuraInstanceIDs
                 if type(updated) == "table" and C_UnitAuras.GetAuraDataByAuraInstanceID then
                     for _, instanceID in ipairs(updated) do
                         local aura = C_UnitAuras.GetAuraDataByAuraInstanceID("player", instanceID)
-                        if aura then ns.SealEcho.Observe(aura.spellId, aura.applications, instanceID) end
+                        if aura then ns._Aura.observeStacks(aura.spellId, aura.applications, instanceID, "aura") end
                     end
                 else
                     for spellID, aura in pairs(live) do
-                        ns.SealEcho.Observe(spellID, aura.applications, aura.auraInstanceID)
+                        ns._Aura.observeStacks(spellID, aura.applications, aura.auraInstanceID, "aura")
                     end
                 end
             end
@@ -2524,9 +2525,9 @@ do
         unit = "player"; count = 2; applications:SetText("2")
         count = 2; applications:SetText("3")
         check("visible CDM counter announces immediately at the 2-to-3 stack change",
-            shown == 1 and tts[#tts] == "Switch seals!")
+            shown == 1 and tts[#tts] == "Switch Seals!")
         unit = "player"; icon:RefreshApplications(); icon:RefreshApplications()
-        check("CDM confirmation after the counter does not duplicate the alert", shown == 1 and tts[#tts] == "Switch seals!")
+        check("CDM confirmation after the counter does not duplicate the alert", shown == 1 and tts[#tts] == "Switch Seals!")
         icon.GetAuraDataCached, icon.GetLinkedSpell = readCached, nil
         live[echoID] = { applications = 3, auraInstanceID = 302 }
         frame:OnEvent("UNIT_AURA", "player")
@@ -2584,8 +2585,8 @@ do
         fallback.Log = function(category, line) if category == "ECHO" then lines[#lines + 1] = line end end
         combat = false
         ns.SealEcho.HandleEvent("PLAYER_REGEN_DISABLED")
-        combat = true
         frame:OnEvent("PLAYER_ENTERING_WORLD")
+        combat = true
         ns.AuraCDM.SampleStacks()
         ns.SealEcho.TraceAuraUpdate({ updatedAuraInstanceIDs = { 302 } })
         frame:OnEvent("UNIT_AURA", "player", { updatedAuraInstanceIDs = { 302 } })
@@ -2601,6 +2602,102 @@ do
         fallback.Log, fallback.debugEnabled = oldLog, oldDebug
 
         live[1311703] = nil
+        local oldFrame, oldPlayer, oldCursor = CreateFrame, PlayerFrame, GetCursorPosition
+        local oldUIParent, oldGUID = UIParent, UnitGUID
+        local row, target, cursorX = nil, "Target-A", 100
+        local nativeAuras = {}
+        PlayerFrame = {}
+        UIParent = { GetCenter = function() return 100, 100 end }
+        UnitGUID = function(unit) if unit == "target" then return target end end
+        GetCursorPosition = function() return cursorX, 100 end
+        local function region()
+            local frame = { shown = true }
+            function frame:SetSize(width, height) self.width, self.height = width, height end
+            function frame:SetAllPoints(target) self.anchor = target end
+            function frame:SetTexture(texture) self.texture = texture end
+            function frame:AddMaskTexture(mask) self.mask = mask end
+            function frame:SetPoint(...) self.point = { ... } end
+            function frame:Show() self.shown = true end
+            function frame:Hide()
+                local shown = self.shown
+                self.shown = false
+                if shown and self.OnHide then self:OnHide() end
+            end
+            function frame:SetShown(shown) if shown then self:Show() else self:Hide() end end
+            function frame:IsShown() return self.shown end
+            function frame:IsMouseOver() return self.hovered == true end
+            function frame:SetScript(event, handler) self[event] = handler end
+            function frame:EnableMouse(enabled) self.mouse = enabled end
+            return frame
+        end
+        CreateFrame = function(kind, name, parent, template)
+            local frame = region()
+            if parent == UIParent then
+                row = frame
+                function row:ClearAllPoints() self.point = nil end
+                function row:GetCenter() return 250, 180 end
+                function row:GetEffectiveScale() return 1 end
+                function row:GetFrameLevel() return 1 end
+                function row:SetMovable(movable) self.movable = movable end
+                function row:SetClampedToScreen(clamped) self.clamped = clamped end
+                function row:RegisterForDrag(button) self.dragButton = button end
+                function row:StartMoving() self.moving = true end
+                function row:StopMovingOrSizing() self.moving = false end
+            elseif kind == "AuraContainer" then
+                frame.nativeSlots = {}
+                function frame:SetEditModePreviewEnabled(enabled) self.preview = enabled end
+                function frame:SetUnit(unit) self.unit = unit end
+                function frame:SetEnabled(enabled) self.enabled = enabled end
+                function frame:SetAuraSlotEnabled(key, enabled) self.nativeSlots[key].enabled = enabled end
+                function frame:AddAuraSlot(key, filter, options)
+                    local button = region()
+                    function button:SetIcon(icon) self.icon = icon end
+                    function button:SetApplicationBar(bar, range) self.bar, self.range = bar, range end
+                    options.initializeFrame(button)
+                    self.nativeSlots[key] = { button = button, filter = filter, options = options }
+                end
+            elseif kind == "StatusBar" then
+                frame.CreateMaskTexture = region
+                function frame:SetStatusBarTexture(texture)
+                    self.barTexture = region()
+                    self.barTexture:SetTexture(texture)
+                end
+                function frame:GetStatusBarTexture() return self.barTexture end
+            elseif template == "BackdropTemplate" then
+                row.outline = frame
+                function frame:SetBackdrop() end
+                function frame:SetBackdropBorderColor() end
+                function frame:SetFrameLevel() end
+            elseif kind == "Button" and parent == row.outline then
+                row.grip = frame
+                function frame:SetNormalTexture() end
+                function frame:SetHighlightTexture() end
+                function frame:SetPushedTexture() end
+            elseif parent ~= row then
+                return oldFrame(kind, name, parent, template)
+            end
+            return frame
+        end
+        -- Simulated native rendering. The real addon never reads this table.
+        local function visibleBubbles()
+            local count = 0
+            if not (row and row.shown and row.view and row.view.shown) then return count end
+            for _, slot in pairs(row.view.nativeSlots) do
+                local filter = slot.options.candidateFilters.includeSpellIDs
+                for spellID in pairs(filter) do
+                    local stacks = nativeAuras[spellID]
+                    if stacks and stacks >= slot.button.range.maxApplications then
+                        count = count + 1
+                        break
+                    end
+                end
+            end
+            return count
+        end
+        local function estimatedStacks()
+            if estimate.expires and estimate.expires <= now then return 0 end
+            return estimate.count or 0
+        end
         local oldGroup, oldEnum = IsInGroup, Enum
         local grouped = false
         IsInGroup = function() return grouped end
@@ -2610,29 +2707,274 @@ do
         ns.SealEcho.HandleEvent("PLAYER_REGEN_ENABLED")
         combat = true
         ns.SealEcho.HandleEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 20918)
-        local function swingAt(at, echo, hit, hidden)
-            now = at
-            ns.SealEcho.HandleEvent("PLAYER_SWING", 3)
-            now = at + 0.45
-            if hidden then ns.SealEcho.ObserveHiddenCDM({ 1311703, 1311704 }, echo) end
-            if hit then ns.SealEcho.HandleEvent("UNIT_COMBAT", "target", hit, "", 42, hit == "WOUND" and 1 or 0) end
+        local function feedback(action, school)
+            ns.SealEcho.HandleEvent("UNIT_COMBAT", "target", action, "", 42, school or 1)
         end
-        swingAt(100, 1311703, "WOUND", true)
-        swingAt(103, 1311703, "DODGE", false)
-        swingAt(106, 1311703, "WOUND", true)
-        check("experimental echo excludes misses and stays silent at two", shown == 5)
-        swingAt(109, 1311703, "WOUND", true)
-        ns.SealEcho.ObserveHiddenCDM({ 1311703 }, 1311703)
-        ns.SealEcho.Observe(1311703, 3, 400)
-        check("experimental echo speaks once at third matched hit; exact confirmation does not repeat", shown == 6)
+        local function swingAt(at, result, hand)
+            now = at
+            ns.SealEcho.HandleEvent("PLAYER_SWING", 3, hand)
+            if result then
+                now = at + 0.45
+                feedback(result)
+            end
+        end
+        swingAt(100, "WOUND", 0)
+        local firstPip = row.view.nativeSlots.Echo1
+        check("native Echo slot displays the player's aura with a round, bound icon above PlayerFrame",
+            row.point[2] == PlayerFrame and row.point[3] == "TOP" and row.view.unit == "player"
+            and firstPip.enabled and firstPip.filter == "HELPFUL"
+            and firstPip.options.candidateFilters.includeSpellIDs[1311703] == true
+            and firstPip.button.bar.barTexture == firstPip.button.icon and firstPip.button.icon.mask ~= nil)
+        check("a confirmed hit advances the estimate independently of the native bubbles",
+            estimatedStacks() == 1 and visibleBubbles() == 0)
+        nativeAuras[1311703] = 2
+        check("native count fills two bubbles while the estimate is still one",
+            visibleBubbles() == 2 and estimatedStacks() == 1 and shown == 5)
+        check("bubble row supports clamped left-button dragging", row.mouse and row.movable and row.clamped
+            and row.dragButton == "LeftButton")
+        check("the anchor starts hidden", not row.outline.shown)
+        row.hovered = true
+        row:OnUpdate()
+        check("the anchor appears on hover", row.outline.shown)
+        row:OnDragStart()
+        check("holding and dragging starts moving the bubble row", row.moving)
+        row:OnDragStop()
+        local position = WoWraVoxDB.settings.echoBubblePosition
+        check("releasing the drag saves and reapplies an independent HUD position",
+            not row.moving and position.x == 150 and position.y == 80
+            and row.point[2] == UIParent and row.point[4] == position.x and row.point[5] == position.y)
+        row.grip:OnMouseDown("LeftButton")
+        row.hovered, cursorX = false, 115
+        row:OnUpdate()
+        check("dragging the hover grip resizes the native slots and keeps the anchor visible",
+            row.height == 30 and row.slots[3].height == 30 and row.outline.shown)
+        row.grip:OnMouseUp()
+        row:OnUpdate()
+        check("the resize grip saves the size and hides after leaving the anchor",
+            WoWraVoxDB.settings.echoBubbleSize == 30 and not row.outline.shown)
+        feedback("WOUND")
+        swingAt(103, "MISS")
+        feedback("WOUND")
+        swingAt(106, "DODGE", 0)
+        swingAt(109, "PARRY", 0)
+        swingAt(110, "WOUND", 1)
+        swingAt(111, "WOUND", 2)
+        swingAt(112, "WOUND", 0)
+        check("one result per own swing; miss, dodge, parry and other hands add no stacks", shown == 5 and estimatedStacks() == 2)
+
+        swingAt(114, nil, 0)
+        feedback("WOUND", 2)
+        target = "Target-B"
+        ns.SealEcho.HandleEvent("PLAYER_TARGET_CHANGED")
+        feedback("WOUND")
+        swingAt(115, nil, 0)
+        now = 118.1
+        feedback("WOUND")
+        check("wrong school, target changes and expired feedback leave the count at two", shown == 5)
+
+        swingAt(119, "WOUND", 0)
+        check("the third confirmed hit speaks without a hidden CDM notification",
+            shown == 6 and tts[#tts] == "Switch Seals!" and estimatedStacks() == 3)
+        echoID, icon.auraInstanceID = 1311703, 400
+        applications:SetText("3")
+        applications:SetText("2")
+        check("a readable CDM correction updates only the estimate",
+            estimatedStacks() == 2 and visibleBubbles() == 2 and shown == 6)
+        swingAt(120, "WOUND", 0)
+        applications:SetText("3")
+        check("readable CDM confirms and corrects an estimate without reannouncing", shown == 6)
+
         ns.SealEcho.HandleEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 20287)
-        swingAt(112, 1311704, "WOUND", true)
-        swingAt(115, 1311704, "WOUND", true)
-        check("first matched hit after switching starts the new seal at one", shown == 6)
-        swingAt(118, 1311704, "WOUND", true)
+        check("switching seals hides the previous seal's native view immediately",
+            estimatedStacks() == 0 and visibleBubbles() == 0 and not row.views[1311703].shown)
+        nativeAuras[1311704] = 1
+        echoID, icon.auraInstanceID = 1311704, 401
+        now = 123
+        applications:SetText("1")
+        swingAt(123, "WOUND", 0)
+        check("the new seal's native slot displays only matching Echo auras",
+            visibleBubbles() == 1 and row.view.nativeSlots.Echo1.options.candidateFilters.includeSpellIDs[1311704])
+        swingAt(126, nil, 0)
+        applications:SetText("2")
+        feedback("WOUND")
+        check("CDM before the swing event or hit result credits each hit once", shown == 6)
+        swingAt(129, "WOUND", 0)
         check("third hit for the new seal speaks", shown == 7)
+        now = 130
+        ns.SealEcho.ObserveRemoved(401)
+        swingAt(131, "WOUND", 0)
+        swingAt(134, "WOUND", 0)
+        check("a removed echo starts the next cycle at one", shown == 7)
+        swingAt(137, "WOUND", 0)
+        check("a new echo cycle can speak again", shown == 8)
+
+        now = 153
+        nativeAuras[1311704] = nil
+        check("the native view loses expired bubbles before another swing", visibleBubbles() == 0)
+        applications:SetText("2")
+        applications:SetText("3")
+        check("a late report from the same instance keeps the threshold alert latched", shown == 8)
+
+        ns.SealEcho.ObserveRemoved(401)
+        icon.auraInstanceID = 402
+        swingAt(156, "WOUND", 0)
+        swingAt(159, "WOUND", 0)
+        applications:SetText("1")
+        swingAt(162, "WOUND", 0)
+        check("a readable downward correction delays the threshold", shown == 8)
+        swingAt(165, "WOUND", 0)
+        check("the next confirmed hit crosses the corrected threshold", shown == 9)
+
         grouped = true
-        check("experimental inference is disabled in groups", not ns.SealEcho.CanEstimate())
+        ns.SealEcho.HandleEvent("GROUP_ROSTER_UPDATE")
+        applications:SetText("2")
+        applications:SetText("3")
+        check("joining a group does not replay the same Echo alert", shown == 9)
+        swingAt(180, "WOUND", 0)
+        swingAt(183, "WOUND", 0)
+        swingAt(186, "WOUND", 0)
+        nativeAuras[1311704] = 3
+        check("the native view tracks Echoes in groups while swing inference stays disabled",
+            not ns.SealEcho.CanEstimate() and shown == 9 and visibleBubbles() == 3)
+        nativeAuras[1311704] = nil
+        grouped = false
+        ns.SealEcho.HandleEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 20918)
+        now = 190
+        target = "Target-C"
+        ns.SealEcho.HandleEvent("PLAYER_TARGET_CHANGED")
+        feedback("WOUND")
+        swingAt(190.05, nil, 0)
+        check("the first physical hit on a new target counts when feedback arrives before the swing event",
+            estimatedStacks() == 1)
+
+        target = "Target-D"
+        swingAt(193, nil, 0)
+        ns.SealEcho.HandleEvent("PLAYER_TARGET_CHANGED")
+        feedback("WOUND")
+        check("a delayed target-change event keeps a swing already aimed at the new target", estimatedStacks() == 2)
+
+        swingAt(196, nil, 0)
+        now = 196.1
+        ns.SealEcho.HandleEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 20287)
+        now = 196.2
+        feedback("WOUND")
+        feedback("WOUND")
+        check("switching seals between swing and impact counts the hit once for the new seal",
+            estimatedStacks() == 1 and row.view == row.views[1311704] and shown == 9)
+
+        now = 200
+        ns.SealEcho.HandleEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 20918)
+        feedback("PARRY")
+        swingAt(200.05, nil, 0)
+        feedback("WOUND")
+        check("a reordered parry consumes the swing without adding a stack", estimatedStacks() == 0)
+
+        swingAt(201, nil, 0)
+        target = "Target-E"
+        feedback("WOUND")
+        ns.SealEcho.HandleEvent("PLAYER_TARGET_CHANGED")
+        check("new-target feedback leaves the old swing unresolved", estimatedStacks() == 0)
+        swingAt(201.05, nil, 0)
+        check("feedback for the new target cannot confirm a swing aimed at the old one", estimatedStacks() == 1)
+
+        ns.SealEcho.HandleEvent("PLAYER_ENTERING_WORLD")
+        combat = false
+        estimate = loadSealEcho()
+        ns.SealEcho.HandleEvent("PLAYER_LEVEL_UP", 40)
+        ns.SealEcho.HandleEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 20918)
+        combat = true
+        swingAt(203, "WOUND", 0)
+        check("recreating the bubble row restores both the dragged position and size",
+            estimatedStacks() == 1 and row.point[2] == UIParent and row.point[4] == 150
+            and row.point[5] == 80 and row.height == 30)
+
+        local function delayedHitAfterSeal(castID, at)
+            swingAt(at, nil, 0)
+            now = at + 0.1
+            ns.SealEcho.HandleEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", castID)
+            feedback("WOUND", 2)
+            check("holy damage does not count as the first hit of the new seal", estimatedStacks() == 0)
+            now = at + 1.5
+            feedback("WOUND")
+            feedback("WOUND")
+            check("delayed physical feedback uses the original swing window and counts once",
+                estimatedStacks() == 1 and shown == 9)
+        end
+
+        delayedHitAfterSeal(21084, 206)
+        delayedHitAfterSeal(1311649, 209)
+        delayedHitAfterSeal(20292, 212)
+        delayedHitAfterSeal(1311656, 215)
+
+        local oldNextFrame, nextFrame = RunNextFrame, nil
+        RunNextFrame = function(callback) nextFrame = callback end
+        live[20919] = { spellId = 20919 }
+        live[1311703] = nil
+        echoID, icon.auraInstanceID = 1311703, 403
+        local cdmExpires = 229
+        function icon:GetAuraDataCached()
+            return { spellId = echoID, auraInstanceID = self.auraInstanceID,
+                applications = hiddenValue, expirationTime = cdmExpires }
+        end
+        combat, now = false, 220
+        applications.value = "2"
+        ns.SealEcho.HandleEvent("PLAYER_REGEN_ENABLED")
+        check("the resting CDM sample waits for the next UI frame", nextFrame ~= nil and shown == 9)
+        nextFrame()
+        check("the resting CDM sample is silent even when the direct Echo aura is absent", shown == 9)
+
+        combat = true
+        ns.SealEcho.HandleEvent("PLAYER_REGEN_DISABLED")
+        check("the next fight starts from the two stacks read directly off the CDM label", estimatedStacks() == 2)
+        swingAt(222, "WOUND", 0)
+        check("the next confirmed hit reaches three from the resting CDM baseline", estimatedStacks() == 3 and shown == 10)
+
+        combat, now = false, 227
+        applications.value = "3"
+        ns.SealEcho.HandleEvent("PLAYER_REGEN_ENABLED")
+        nextFrame()
+        check("a three-stack snapshot never emits a second alert", shown == 10)
+        combat, now = true, 229.1
+        ns.SealEcho.HandleEvent("PLAYER_REGEN_DISABLED")
+        check("a resting CDM snapshot expires at the reported aura expiration", estimatedStacks() == 0)
+        swingAt(230, "WOUND", 0)
+        check("the next hit after expiration starts a new cycle at one", estimatedStacks() == 1 and shown == 10)
+
+        combat, now = false, 231
+        applications.value = "3"
+        cdmExpires = 240
+        ns.SealEcho.HandleEvent("PLAYER_REGEN_ENABLED")
+        combat = true
+        nextFrame()
+        check("a resting callback skips its CDM read if combat has already started", estimatedStacks() == 1)
+        ns.SealEcho.HandleEvent("PLAYER_REGEN_DISABLED")
+        check("skipping the delayed sample preserves the current one-stack estimate", estimatedStacks() == 1)
+        ns.SealEcho.HandleEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 20292)
+        echoID, icon.auraInstanceID = 1311704, 404
+        applications:SetText("2")
+        nativeAuras[1311704] = 3
+        check("native three-stack rendering alone does not fire TTS", visibleBubbles() == 3 and shown == 10)
+        swingAt(234, nil, 0)
+        applications:SetText("3")
+        check("readable CDM crossing speaks once independently of the native bubbles", shown == 11)
+        feedback("WOUND")
+        applications:SetText("3")
+        check("the later swing result and repeat CDM count stay silent", shown == 11)
+
+        row.hovered = true
+        row:OnUpdate()
+        row.grip:OnMouseDown("LeftButton")
+        preset.enabled = false
+        ns.SealEcho.RefreshBubbles()
+        check("disabling the rule hides the frame and finishes its active resize", not row.shown and not row.resizeX)
+        preset.enabled = true
+        ns.SealEcho.RefreshBubbles()
+        check("reenabling the rule restores the same native view and anchor size", visibleBubbles() == 3 and row.height == 30)
+
+        RunNextFrame, live[20919] = oldNextFrame, nil
+
+        UIParent, UnitGUID = oldUIParent, oldGUID
+        CreateFrame, PlayerFrame, GetCursorPosition = oldFrame, oldPlayer, oldCursor
         IsInGroup, Enum = oldGroup, oldEnum
         ns.AuraPresets = oldPresets
         ns.SealEcho = nil

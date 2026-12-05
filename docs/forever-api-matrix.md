@@ -31,7 +31,7 @@ Example: when the CDM counter for a seal echo changes from 2 to 3, announce the 
 
 ### Experimental Seal Echo preset
 
-Forever Paladins at level 40 or higher with Unsealed Wrath selected can opt in by choosing **All Echoes (experimental)**. Exact stack observations take priority. If combat hides the count, the estimate requires a known baseline, a main-hand swing, physical hit feedback on the unchanged target, and a matching CDM Echo update. It is disabled in groups because the hit feedback does not identify the attacker. Unconfirmed swings or an uncertain Echo expiration can leave the estimate silent until the next readable baseline. After a seal change, the first matching hit starts the new Echo at one.
+Forever Paladins at level 40 or higher with Unsealed Wrath selected can opt in by choosing **All Echoes (experimental)**. Exact stack observations take priority. During combat, the solo estimate pairs a player main-hand swing with physical hit feedback on the unchanged target. Each swing consumes one result. Miss, dodge and parry leave the count alone. The target feedback lacks an attacker ID, so the estimate is disabled in groups. Readable counts correct the estimate, and one Echo cycle gets one threshold alert. A seal change starts the new count at zero.
 
 ### Integration plan for count triggers
 

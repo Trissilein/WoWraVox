@@ -2646,7 +2646,18 @@ function ns._Aura.hasStackRules()
     return false
 end
 
-function ns._Aura.observeStacks(spellID, count, instanceID, source, baseline, inferred)
+function ns._Aura.stackThreshold(rule)
+    return math.max(1, math.min(999, math.floor((tonumber(rule.stackThreshold) or 3) + 0.5)))
+end
+
+function ns._Aura.stackRuleMatches(rule, spellID)
+    for _, configuredID in ipairs(rule.spellIDs or ns._Aura.EMPTY) do
+        if ns.RuleSpellMatches(rule, configuredID, spellID) then return true end
+    end
+    return false
+end
+
+function ns._Aura.observeStacks(spellID, count, instanceID, source, baseline)
     if type(spellID) ~= "number" or (issecretvalue and issecretvalue(spellID))
         or spellID <= 0 or spellID ~= math.floor(spellID)
         or type(count) ~= "number" or (issecretvalue and issecretvalue(count))
@@ -2656,31 +2667,24 @@ function ns._Aura.observeStacks(spellID, count, instanceID, source, baseline, in
     local now = GetTime and GetTime() or 0
     local cdm = type(source) == "string" and source:lower():match("^cdm") ~= nil
     local notified = false
-    local echoAccepted, echoCount, echoInstance = false, nil, nil
     for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or ns._Aura.EMPTY) do
         if rule.enabled and rule.stackThresholdEnabled == true
             and ns.Profiles.RuleMatchesCurrentSpecialization(rule) then
-            local matches = false
-            for _, configuredID in ipairs(rule.spellIDs or ns._Aura.EMPTY) do
-                if configuredID == spellID or ns.RuleSpellMatches(rule, configuredID, spellID) then
-                    matches = true
-                    break
-                end
-            end
-            local inferredForEcho = inferred == true and ns.SealEcho and ns.SealEcho.IsPreset(rule)
-                and rule.echoExperimental == true
-            if matches then
-                local threshold = tonumber(rule.stackThreshold) or 3
-                threshold = math.max(1, math.min(999, math.floor(threshold + 0.5)))
+            if ns._Aura.stackRuleMatches(rule, spellID) then
+                local threshold = ns._Aura.stackThreshold(rule)
                 local bucket = ns._Aura.stackStates[rule]
                 local state = bucket and hasInstance and bucket.byInstance[instanceID] or nil
                 if not state and bucket then state = bucket.bySpell[spellID] end
                 if state and hasInstance and state.instanceID and state.instanceID ~= instanceID then state = nil end
                 local stale = state and not cdm and state.cdmAt and now - state.cdmAt <= 1 and count ~= state.count
-                if ns.SealEcho and ns.SealEcho.IsPreset(rule) and not stale then
-                    echoAccepted, echoCount, echoInstance = true, count, hasInstance and instanceID or nil
+                local echo, managed = ns.SealEcho, false
+                if echo and echo.IsPreset(rule) and not stale then
+                    local sent
+                    managed, sent = echo.AcceptExact(rule, spellID, count, hasInstance and instanceID or nil,
+                        source, baseline, now)
+                    notified = sent or notified
                 end
-                if hasInstance or inferredForEcho then
+                if hasInstance then
                     if not bucket then
                         bucket = { byInstance = {}, bySpell = {} }
                         ns._Aura.stackStates[rule] = bucket
@@ -2695,7 +2699,7 @@ function ns._Aura.observeStacks(spellID, count, instanceID, source, baseline, in
                         if hasInstance then bucket.byInstance[instanceID] = state end
                     elseif not stale then
                         state.instanceID = state.instanceID or (hasInstance and instanceID or nil)
-                        if baseline == true then
+                        if baseline == true or managed then
                             state.count = count
                             state.armed = count < threshold
                             state.alerted = count >= threshold
@@ -2730,9 +2734,6 @@ function ns._Aura.observeStacks(spellID, count, instanceID, source, baseline, in
             end
         end
     end
-    local echo = ns.SealEcho
-    if echoAccepted and echo and echo.Observe then pcall(echo.Observe, spellID, echoCount, echoInstance,
-        inferred == true, source or (inferred and "experimental" or "aura"), baseline == true, true) end
     return notified
 end
 
@@ -3789,7 +3790,7 @@ processAura = function(spellID, isBaseline, sourceEvent)
         local stackCount, stackCountOK = safeAuraField(aura, "applications")
         if instanceOK and isPublicNumber(auraInstanceID) and stackCountOK then
             ns._Aura.observeStacks(spellID, stackCount, auraInstanceID, "aura",
-                isBaseline or not auraBaselineComplete, false)
+                isBaseline or not auraBaselineComplete)
         end
         if not expirationOK or not instanceOK then
             if isBaseline or ns._Aura.aurasAreSecret() then ns._Aura.unreadableBaselines[spellID] = true end
@@ -5203,6 +5204,7 @@ end
 
 function refreshList()
     if not (listScroll and listChild and WoWraVoxDB) then return end
+    if ns.SealEcho then ns.SealEcho.RefreshBubbles() end
     local rules = {}
     for _, rule in ipairs(WoWraVoxDB.auras) do table.insert(rules, { rule = rule, category = "auras" }) end
     for _, rule in ipairs(WoWraVoxDB.items) do table.insert(rules, { rule = rule, category = "items" }) end
@@ -11763,6 +11765,7 @@ end
 
 function ns.Profiles.ActivateUI()
     if not initializeDatabase() then return end
+    if ns.SealEcho then ns.SealEcho.RefreshBubbles() end
     ns.SkillTracking.CancelLearning(L("Profile changed."), true)
     ns.endScreenAnchor()
     ns.clearScreenFrames()

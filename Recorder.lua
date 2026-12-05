@@ -257,7 +257,7 @@ function x.addAura(rec, aura, source, instanceID)
         return
     end
     if idOK and x.publicInteger(spellID) and ns._Aura and ns._Aura.observeStacks then
-        pcall(ns._Aura.observeStacks, spellID, count, instanceID, source, false, false)
+        pcall(ns._Aura.observeStacks, spellID, count, instanceID, source, false)
     end
     if not rec then return end
     local now = GetTime()
@@ -331,7 +331,7 @@ function Recorder.ObserveStacks(spellID, count, source, recordWithoutCount, inst
     if not x.publicInteger(spellID) then return end
     local echoCount = x.safeNumber(count) and count >= 0 and count == math.floor(count) and count or nil
     if ns._Aura and ns._Aura.observeStacks then
-        pcall(ns._Aura.observeStacks, spellID, echoCount, instanceID, stackSource or source, false, false)
+        pcall(ns._Aura.observeStacks, spellID, echoCount, instanceID, stackSource or source, false)
     end
     local rec = Recorder.current
     if not rec then return end
