@@ -3208,8 +3208,12 @@ function ns.updateMarkerTimers(rule, spellID, presence, expiration, readableDura
     end
     local store = learnedDurations()
     if ns._Aura.isPublicTime(readableDuration) and readableDuration > 0 then
-        ns.MarkerTimers.Learn(store, seenID, readableDuration)
-        ns.MarkerTimers.Learn(store, spellID, readableDuration)
+        if ns.SpellTiming.IsLearning() then
+            ns.SpellTiming.LearnEffect(seenID, readableDuration, store)
+        else
+            ns.MarkerTimers.Learn(store, seenID, readableDuration)
+        end
+        if spellID ~= seenID then ns.MarkerTimers.Learn(store, spellID, readableDuration) end
     end
     local duration, estimated = ns.SpellTiming.Effect(rule, seenID, readableDuration, store)
     if not duration and seenID ~= spellID then
@@ -4125,11 +4129,9 @@ local function onUnitAuraUpdate(unit, updateInfo)
             ns.ObserveSpell(spellID, "Your aura")
             local source = safeAuraField(aura, "sourceUnit")
             local learnedIDs = type(WoWraVoxProfilesDB) == "table" and WoWraVoxProfilesDB.learnedSpellIDs
-            if source == "player" and learnedIDs and learnedIDs[spellID] then
+            if source == "player" and learnedIDs and learnedIDs[spellID] and ns.SpellTiming.IsLearning() then
                 local duration = safeAuraField(aura, "duration")
-                if ns._Aura.isPublicTime(duration) and duration > 0 then
-                    ns.MarkerTimers.Learn(ns.learnedDurations(), spellID, duration)
-                end
+                ns.SpellTiming.LearnEffect(spellID, duration, ns.learnedDurations())
             end
             if auraWatchBySpellID[spellID] then affected[spellID] = true end
         elseif not ok then
@@ -5153,6 +5155,18 @@ local function removeSelectedRule()
 end
 
 if StaticPopupDialogs then
+    StaticPopupDialogs["WOWRAVOX_BACKGROUND_LEARNING"] = {
+        text = L("May WoWraVox silently learn spell timings as you play? WoW saves them when you log out or reload. With dungeon checkpoints, WoWraVox also briefly reloads the UI after you leave a dungeon."),
+        button1 = L("Learn"),
+        button2 = L("Off"),
+        button3 = L("With checkpoints"),
+        OnAccept = function() ns.SpellTiming.SetLearningMode("on") end,
+        OnCancel = function(_, _, reason)
+            if reason == "clicked" then ns.SpellTiming.SetLearningMode("off") end
+        end,
+        OnAlt = function() ns.SpellTiming.SetLearningMode("checkpoint") end,
+        timeout = 0,
+    }
     StaticPopupDialogs["WOWRAVOX_CDM_TRACK_AURA"] = {
         text = "%s",
         button1 = L("Open Advanced Cooldown Settings"),
@@ -5191,6 +5205,12 @@ if StaticPopupDialogs then
         hideOnEscape = true,
         preferredIndex = 3,
     }
+end
+
+function ns.MaybeAskAboutSpellLearning()
+    if ns.spellLearningAsked or ns.SpellTiming.GetLearningMode() or not StaticPopup_Show then return end
+    if InCombatLockdown and InCombatLockdown() then return end
+    ns.spellLearningAsked = StaticPopup_Show("WOWRAVOX_BACKGROUND_LEARNING") ~= nil
 end
 
 function ns.AddLearnedAuraRule(spellID, name)
@@ -11409,6 +11429,26 @@ function ns.createSettingsPanel()
     local diagnosticsToggle = CreateFrame("Button", nil, settingsPanel, "UIPanelButtonTemplate")
     diagnosticsToggle:SetSize(190, 26)
     local diagnosticsControls = CreateFrame("Frame", nil, settingsPanel)
+    local learningLabel = createLabel(settingsPanel, "Background learning", "WoWraVoxFontHighlightSmall")
+    local learningMode = CreateFrame("Frame", nil, settingsPanel, "UIDropDownMenuTemplate")
+    local learningModes = { off = "Off", on = "Silent learning", checkpoint = "With checkpoints" }
+    UIDropDownMenu_Initialize(learningMode, function(_, level)
+        for _, mode in ipairs({ "off", "on", "checkpoint" }) do
+            local choice = mode
+            local info = UIDropDownMenu_CreateInfo()
+            info.text, info.value = L(learningModes[choice]), choice
+            info.checked = choice == (ns.SpellTiming.GetLearningMode() or "off")
+            info.func = function()
+                ns.SpellTiming.SetLearningMode(choice)
+                UIDropDownMenu_SetSelectedValue(learningMode, choice)
+                UIDropDownMenu_SetText(learningMode, L(learningModes[choice]))
+            end
+            UIDropDownMenu_AddButton(info, level)
+        end
+    end)
+    ns.Skin.Register(learningMode, "dropdown")
+    addHelpTooltip(learningMode, "Background learning",
+        "Learns local spell timings without messages. Checkpoints briefly reload the UI after leaving a dungeon with unsaved learning progress.")
     local debugCheck = CreateFrame("CheckButton", nil, diagnosticsControls, "UICheckButtonTemplate")
     debugCheck:SetSize(28, 28)
     local debugLabel = createLabel(diagnosticsControls, L("Debug logging"), "WoWraVoxFontHighlightSmall")
@@ -11491,7 +11531,7 @@ function ns.createSettingsPanel()
         -- vertically centered and would drift when the diagnostics expander changes the height.
         local baseHeight = math.min((stackedChecks and 272 or (rowWidth >= 446 and 232 or 260)) + 36,
             math.max(220, UIParent:GetHeight() - 24))
-        local collapsedHeight = baseHeight + skinShift
+        local collapsedHeight = baseHeight + skinShift + 38
         local ruleY = -(baseHeight / 2 + 95 + sectionShift) + 0.5
         local skinY = -96 - addedRows - (sectionShift - skinShift)
         skinLabel:ClearAllPoints()
@@ -11529,11 +11569,14 @@ function ns.createSettingsPanel()
             newProfileButton:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", left, -201 - sectionShift)
             copyProfileButton:SetPoint("TOPRIGHT", settingsPanel, "TOPRIGHT", ns.Layout.RIGHT, -201 - sectionShift)
         end
+        learningLabel:ClearAllPoints()
+        learningLabel:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", ns.Layout.PAD, -239 - sectionShift)
+        ns.Layout.placeDropdown(learningMode, settingsPanel, left + 26, -230 - sectionShift, math.min(235, rowWidth - 26))
         diagnosticsToggle:ClearAllPoints()
-        diagnosticsToggle:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", ns.Layout.PAD, -235 - sectionShift)
+        diagnosticsToggle:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", ns.Layout.PAD, -273 - sectionShift)
         diagnosticsToggle:SetText(L(settingsPanel.diagnosticsExpanded and "Hide diagnostics" or "Combat diagnostics"))
         diagnosticsControls:ClearAllPoints()
-        diagnosticsControls:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", ns.Layout.PAD, -267 - sectionShift)
+        diagnosticsControls:SetPoint("TOPLEFT", settingsPanel, "TOPLEFT", ns.Layout.PAD, -305 - sectionShift)
         local diagnosticsWidth = math.max(180, settingsPanel:GetWidth() - 64)
         diagnosticsControls:SetWidth(diagnosticsWidth)
         debugCheck:ClearAllPoints()
@@ -11586,6 +11629,9 @@ function ns.createSettingsPanel()
     end)
 
     settingsPanel.RefreshProfileControls = function()
+        local mode = ns.SpellTiming.GetLearningMode() or "off"
+        UIDropDownMenu_SetSelectedValue(learningMode, mode)
+        UIDropDownMenu_SetText(learningMode, L(learningModes[mode]))
         local profiles = ns.Profiles.GetProfiles()
         wipe(profileList)
         for _, profile in ipairs(profiles) do
@@ -12118,6 +12164,22 @@ function ns.onEvent(self, event, ...)
         scanSkillRules()
         load.total = clock() - loadStart
     elseif event == "PLAYER_ENTERING_WORLD" then
+        local instance = IsInInstance and select(2, IsInInstance())
+        ns.SpellTiming.WorldEntered(instance, function()
+            if InCombatLockdown and InCombatLockdown() then return false end
+            if IsInInstance and IsInInstance() then return false end
+            if (optionsFrame and optionsFrame:IsShown()) or (GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()) then return false end
+            if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return false end
+            if UnitOnTaxi and UnitOnTaxi("player") then return false end
+            if (MovieFrame and MovieFrame:IsShown()) or (CinematicFrame and CinematicFrame:IsShown()) then return false end
+            if UnitCastingInfo and UnitCastingInfo("player") then return false end
+            if UnitChannelInfo and UnitChannelInfo("player") then return false end
+            if not GetUnitSpeed then return true end
+            local speed = GetUnitSpeed("player")
+            return ns._Aura.isPublicTime(speed) and speed == 0
+        end, ns.reloadUI)
+        ns.SpellTiming.RefreshContext()
+        ns.MaybeAskAboutSpellLearning()
         local load = ns.Prof.load
         local started = not load.pew and ns.Prof.clock() or nil
         local profileOK, profileChanged = ns.Profiles.ActivateCurrent()
@@ -12127,6 +12189,8 @@ function ns.onEvent(self, event, ...)
         if optionsFrame and optionsFrame:IsShown() then updateDetails() end
         if started then load.pew = ns.Prof.clock() - started end
         C_Timer.After(0.8, function()
+            ns.SpellTiming.RefreshContext()
+            ns.MaybeAskAboutSpellLearning()
             local syncStarted = not load.pewSync and ns.Prof.clock() or nil
             syncAllAuras(true)
             ns.queueItemScan(0.2)
@@ -12135,8 +12199,10 @@ function ns.onEvent(self, event, ...)
         end)
     elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
         ns.SpellTiming.ResetObservations()
+        ns.SpellTiming.RefreshContext()
         ns.SkillTracking.CancelLearning(L("Specialization changed."), true)
         C_Timer.After(0.1, function()
+            ns.SpellTiming.RefreshContext()
             local profileOK, profileChanged = ns.Profiles.ActivateCurrent()
             if profileOK and profileChanged then ns.Profiles.ActivateUI() end
             if profileOK and not profileChanged then ns.RefreshRuleActivationState() end
@@ -12145,12 +12211,12 @@ function ns.onEvent(self, event, ...)
         end)
     elseif event == "TRAIT_CONFIG_UPDATED" then
         if C_ClassTalents and C_ClassTalents.GetActiveConfigID and (...) == C_ClassTalents.GetActiveConfigID() then
-            ns.SpellTiming.ResetObservations()
+            ns.SpellTiming.InvalidateContext()
         end
     elseif event == "PLAYER_PVP_TALENT_UPDATE" then
-        ns.SpellTiming.ResetObservations()
+        ns.SpellTiming.InvalidateContext()
     elseif event == "PLAYER_TALENT_UPDATE" or event == "ACTIVE_TALENT_GROUP_CHANGED" then
-        ns.SpellTiming.ResetObservations()
+        ns.SpellTiming.InvalidateContext()
         -- Talent changes alter which presets are available.  Drop the talent cache and redraw the open preset
         -- list once per burst; the player's ticks stay (collectSelected skips entries that became unavailable).
         local presets, ui = ns.AuraPresets, ns.AuraPresetUI
@@ -12249,6 +12315,9 @@ function ns.onEvent(self, event, ...)
     elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
         queueAuraSync()
     elseif event == "PLAYER_REGEN_ENABLED" then
+        ns.MaybeAskAboutSpellLearning()
+        ns.SpellTiming.RefreshContext()
+        ns.SkillTracking.RefreshLearningCooldowns()
         queueAuraSync()
         scanSkillRules("PLAYER_REGEN_ENABLED")
         ns.queueItemScan(0.05)

@@ -3090,6 +3090,40 @@ do
         check("readable aura duration wins over a saved observation, override and catalog", duration == 10 and not estimated)
         duration, estimated = ns.SpellTiming.Effect({}, 92007, nil, { [92007] = 11 })
         check("an unlisted effect reuses its previously observed duration", duration == 11 and estimated)
+        local previousProfiles, previousHandleEvent = WoWraVoxProfilesDB, ns.SkillTracking.HandleEvent
+        local previousShowPopup, previousCombat = StaticPopup_Show, InCombatLockdown
+        WoWraVoxProfilesDB = {}
+        ns.SkillTracking.HandleEvent = function() end
+        local prompts = 0
+        StaticPopup_Show = function(key)
+            if key == "WOWRAVOX_BACKGROUND_LEARNING" then prompts = prompts + 1; return {} end
+        end
+        InCombatLockdown = function() return false end
+        ns.MaybeAskAboutSpellLearning()
+        ns.MaybeAskAboutSpellLearning()
+        local consent = StaticPopupDialogs.WOWRAVOX_BACKGROUND_LEARNING
+        consent.OnCancel(nil, nil, "timeout")
+        check("background learning asks once and starts disabled until a choice", prompts == 1 and not ns.SpellTiming.GetLearningMode())
+        local event = {
+            addedAuras = {
+                { spellId = 92008, sourceUnit = "player", duration = 22 },
+                { spellId = 92009, sourceUnit = "party1", duration = 44 },
+            },
+        }
+        ns.onEvent(ns.eventFrame, "UNIT_AURA", "player", event)
+        check("an unconfigured effect is ignored without consent", not ns.learnedDurations()[92008])
+        consent.OnAccept()
+        ns.onEvent(ns.eventFrame, "UNIT_AURA", "player", event)
+        local learned = ns.learnedDurations()
+        check("a readable own effect is learned before it has a rule", ns.SpellTiming.Effect({}, 92008, nil, learned) == 22
+            and learned[92009] == nil)
+        consent.OnAlt()
+        check("checkpoint mode is selected only through its explicit choice", ns.SpellTiming.GetLearningMode() == "checkpoint")
+        consent.OnCancel(nil, nil, "clicked")
+        check("declining disables background learning", not ns.SpellTiming.IsLearning())
+        WoWraVoxProfilesDB, ns.SkillTracking.HandleEvent = previousProfiles, previousHandleEvent
+        StaticPopup_Show, InCombatLockdown = previousShowPopup, previousCombat
+        ns.spellLearningAsked = nil
         ns.fixedSpellTimings = oldFixed
     end
 

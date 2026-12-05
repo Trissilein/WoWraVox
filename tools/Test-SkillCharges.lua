@@ -373,7 +373,6 @@ check("Holy Shield says Ready once on confirmed native completion",
     #notices == 2 and notices[2].cause == "offCooldown" and cycles[#cycles].start == nil)
 scan({shield}, "SPELL_UPDATE_COOLDOWN")
 check("a second cooldown event does not repeat the Holy Shield alert", #notices == 2)
-
 do
     local timers = {}
     local function advance(target)
@@ -504,6 +503,82 @@ do
     advance(413)
     check("a timing configuration change invalidates pending estimated Ready", #notices == 1)
 
+    reset()
+    timers, cycles = {}, {}
+    generic.spellID = 4010
+    local oldProfiles = WoWraVoxProfilesDB
+    WoWraVoxProfilesDB = {}
+    now = 500
+    cooldownData[4010] = { startTime = now, duration = 6, isEnabled = true, isOnGCD = false }
+    tracking.OnCast(4010, "before-consent", {})
+    check("unconfigured casts do not schedule learning before consent", #timers == 0)
+    ns.SpellTiming.SetLearningMode("on")
+    tracking.OnCast(4010, "before-rule-first", {})
+    advance(500.2)
+    now = 507
+    cooldownData[4010] = "SECRET"
+    tracking.OnCast(4010, "before-rule-second", {})
+    advance(507.2)
+    check("a hidden cooldown does not become a sample", not tracking.GetCastCooldown(generic, 4010))
+    cooldownData[4010] = { startTime = 507, duration = 6, isEnabled = true, isOnGCD = false }
+    tracking.RefreshLearningCooldowns()
+    check("a cooldown becomes an observation once it is readable after combat, even before a rule exists",
+        #notices == 0 and tracking.GetCastCooldown(generic, 4010) == 6)
+    ns.SpellTiming.SetLearningMode("off")
+    tracking.OnCast(4010, "after-opt-out", {})
+    check("turning background learning off stops sampling", #timers == 0)
+
+    local timing = ns.SpellTiming
+    local oldGUID, oldBuild, oldServerTime = UnitGUID, GetBuildInfo, GetServerTime
+    local character = "Player-1"
+    UnitGUID = function() return character end
+    GetBuildInfo = function() return "12.0", "test-build" end
+    GetServerTime = function() return 100000 + math.floor(now) end
+    local oldClassTalents, oldTraits = C_ClassTalents, C_Traits
+    local talentBuild = "loadout-one"
+    C_ClassTalents = { GetActiveConfigID = function() return 1 end }
+    C_Traits = { GenerateImportString = function() return talentBuild end }
+    timing.SetLearningMode("on")
+    timing.RefreshContext()
+    now = 600
+    timing.ObserveCooldown(4011, 600, 15, false)
+    timing.ResetObservations()
+    timing.ObserveCooldown(4011, 600, 15, false)
+    check("reloading during the same cooldown does not promote one persisted sample", not timing.Cooldown({}, 4011, false))
+    now = 620
+    timing.ObserveCooldown(4011, 620, 15, false)
+    timing.ResetObservations()
+    check("two independent samples persist and are usable after loading without a readable charge query",
+        timing.Cooldown({}, 4011) == 15)
+    talentBuild = "loadout-two"
+    timing.InvalidateContext()
+    check("a changed build cannot use a previous cooldown sample", not timing.Cooldown({}, 4011))
+    character = "Player-2"
+    talentBuild = "loadout-one"
+    timing.RefreshContext()
+    check("another character does not inherit measurements", not timing.Cooldown({}, 4011))
+
+    local reloads, safe = 0, false
+    local function canReload() return safe end
+    local function reload() reloads = reloads + 1 end
+    timing.WorldEntered("party", canReload, reload)
+    timing.WorldEntered("none", canReload, reload)
+    check("silent learning alone never schedules a UI reload", #timers == 0)
+    timing.SetLearningMode("checkpoint")
+    timing.WorldEntered("party", canReload, reload)
+    timing.WorldEntered("none", canReload, reload)
+    advance(625)
+    check("an opted-in checkpoint waits through an unsafe moment", reloads == 0 and #timers == 1)
+    safe = true
+    advance(630)
+    check("the checkpoint runs once when it is safe", reloads == 1 and #timers == 0)
+    timing.WorldEntered("party", canReload, reload)
+    timing.WorldEntered("none", canReload, reload)
+    timing.WorldEntered("party", canReload, reload)
+    advance(638)
+    check("another world transition cancels the queued reload", reloads == 1)
+    WoWraVoxProfilesDB, UnitGUID, GetBuildInfo, GetServerTime = oldProfiles, oldGUID, oldBuild, oldServerTime
+    C_ClassTalents, C_Traits = oldClassTalents, oldTraits
     GetSpellBaseCooldown = oldBaseCooldown
     C_Spell.GetSpellCooldownDuration = durationAPI
 end

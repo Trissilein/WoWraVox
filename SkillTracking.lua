@@ -617,21 +617,40 @@ function tracking.Scan(rules, event)
     for _, rule in ipairs(rules) do tracking.CheckRule(rule, event) end
 end
 
+local pendingLearningCasts = {}
+
+local function sampleLearningCast(spellID, cast)
+    if pendingLearningCasts[spellID] ~= cast then return end
+    if cast.revision ~= ns.SpellTiming.revision or not ns.SpellTiming.IsLearning() then
+        pendingLearningCasts[spellID] = nil
+        return
+    end
+    local _, _, usesCharges = readCharges(spellID)
+    usesCharges = ns.SpellTiming.UsesCharges(spellID, usesCharges)
+    if usesCharges == nil then return end
+    local cooldown, ok = readCooldown(spellID)
+    if usesCharges == false and not ok then return end -- retry after combat
+    pendingLearningCasts[spellID] = nil
+    if usesCharges == false and isActiveCooldown(cooldown, GetTime())
+        and math.abs(cooldown.startTime - cast.at) <= 0.25
+        and not matchesGlobalCooldown(cooldown, "CAST_COOLDOWN") then
+        ns.SpellTiming.ObserveCooldown(spellID, cooldown.startTime, cooldown.duration, cooldown.variableRate)
+    end
+end
+
+function tracking.RefreshLearningCooldowns()
+    for spellID, cast in pairs(pendingLearningCasts) do sampleLearningCast(spellID, cast) end
+end
+
 function tracking.OnCast(spellID, castGUID, rules)
     if castGUID ~= nil and issecretvalue and issecretvalue(castGUID) then castGUID = nil end
     if not publicInteger(spellID) then return end
-    local castAt, revision = GetTime(), ns.SpellTiming.revision
     -- Sample even before a rule exists. A newer cast or an older running cooldown is not this observation.
-    C_Timer.After(0.15, function()
-        if revision ~= ns.SpellTiming.revision then return end
-        local _, _, usesCharges = readCharges(spellID)
-        if ns.SpellTiming.UsesCharges(spellID, usesCharges) ~= false then return end
-        local cooldown, ok = readCooldown(spellID)
-        if ok and isActiveCooldown(cooldown, GetTime()) and math.abs(cooldown.startTime - castAt) <= 0.25
-            and not matchesGlobalCooldown(cooldown, "CAST_COOLDOWN") then
-            ns.SpellTiming.ObserveCooldown(spellID, cooldown.startTime, cooldown.duration, cooldown.variableRate)
-        end
-    end)
+    if ns.SpellTiming.IsLearning() then
+        local cast = { at = GetTime(), revision = ns.SpellTiming.revision }
+        pendingLearningCasts[spellID] = cast
+        C_Timer.After(0.15, function() sampleLearningCast(spellID, cast) end)
+    end
     if type(rules) ~= "table" then rules = {} end
     for _, rule in ipairs(rules) do
         if rule.spellID == spellID or (rule.allRanks and ns.SpellRanks and ns.SpellRanks.SameFamily(rule.spellID, spellID)) then

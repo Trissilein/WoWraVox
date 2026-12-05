@@ -4,6 +4,38 @@ local timing = { revision = 0 }
 ns.SpellTiming = timing
 
 local observations, chargeStates, baseCooldowns = {}, {}, {}
+local character, specialization, context, identifiedLoadout
+local dirty, lastInstance, worldGeneration = false, nil, 0
+
+local function database(create)
+    if type(WoWraVoxProfilesDB) ~= "table" then return nil end
+    local db = WoWraVoxProfilesDB.spellLearning
+    if type(db) == "table" then return db end
+    if not create then return nil end
+    db = {}
+    WoWraVoxProfilesDB.spellLearning = db
+    return db
+end
+
+function timing.GetLearningMode()
+    local db = database()
+    local mode = db and db.mode
+    if mode == "on" or mode == "checkpoint" or mode == "off" then return mode end
+end
+
+function timing.SetLearningMode(mode)
+    if mode ~= "on" and mode ~= "checkpoint" and mode ~= "off" then return end
+    local db = database(true)
+    if db and db.mode ~= mode then
+        db.mode = mode
+        worldGeneration = worldGeneration + 1
+    end
+end
+
+function timing.IsLearning()
+    local mode = timing.GetLearningMode()
+    return mode == "on" or mode == "checkpoint"
+end
 
 local function positiveTime(value)
     return type(value) == "number" and (not issecretvalue or not issecretvalue(value))
@@ -15,6 +47,97 @@ function timing.ResetObservations()
     timing.revision = timing.revision + 1
 end
 
+function timing.RefreshContext()
+    local guid = UnitGUID and UnitGUID("player")
+    local spec = ns.Profiles and ns.Profiles.GetCurrentSpecialization and ns.Profiles.GetCurrentSpecialization() or 0
+    local build = GetBuildInfo and select(2, GetBuildInfo())
+    local level = UnitLevel and UnitLevel("player") or 0
+    local loadout
+    if C_ClassTalents and C_ClassTalents.GetActiveConfigID then
+        local configID = C_ClassTalents.GetActiveConfigID()
+        if configID and C_Traits and C_Traits.GenerateImportString then
+            local ok, value = pcall(C_Traits.GenerateImportString, configID)
+            if ok and type(value) == "string" and value ~= "" then loadout = value end
+        end
+        -- Avoid sharing saved measurements across loadouts whose active ranks cannot be identified.
+        if configID and not loadout then build = nil end
+    end
+    local group = GetActiveTalentGroup and GetActiveTalentGroup() or 0
+    local environment = (lastInstance == "arena" or lastInstance == "pvp") and "pvp" or "pve"
+    spec = spec .. ":" .. environment
+    local key = build and table.concat({ build, level, loadout or group }, ":")
+    if character == guid and specialization == spec and context == key then return end
+    timing.ResetObservations()
+    character, specialization, context = guid, spec, key
+    identifiedLoadout = loadout ~= nil
+end
+
+local function savedCooldowns(create)
+    if type(character) ~= "string" or not context then return nil end
+    local db = database(create)
+    if not db then return nil end
+    if type(db.characters) ~= "table" then
+        if not create then return nil end
+        db.characters = {}
+    end
+    local specs = db.characters[character]
+    if type(specs) ~= "table" then
+        if not create then return nil end
+        specs = {}
+        db.characters[character] = specs
+    end
+    local bucket = specs[specialization]
+    if type(bucket) ~= "table" or bucket.context ~= context or type(bucket.cooldowns) ~= "table" then
+        if not create then return nil end
+        bucket = { context = context, cooldowns = {} }
+        specs[specialization] = bucket
+    end
+    return bucket.cooldowns
+end
+
+function timing.InvalidateContext()
+    local previous = context
+    timing.RefreshContext()
+    if context ~= previous then return end
+    timing.ResetObservations()
+    if not context or identifiedLoadout then return end
+    local saved = savedCooldowns()
+    if saved then
+        for id in pairs(saved) do saved[id] = nil end
+        if timing.IsLearning() then dirty = true end
+    end
+end
+
+local function savedSample(spellID)
+    local saved = savedCooldowns()
+    local sample = saved and saved[spellID]
+    if type(sample) ~= "table" or not positiveTime(sample.duration) then return nil end
+    return sample
+end
+
+function timing.LearnEffect(spellID, duration, learned)
+    if not timing.IsLearning() or type(learned) ~= "table" or not positiveTime(duration) then return end
+    local before = learned[spellID]
+    if ns.MarkerTimers.Learn(learned, spellID, duration) and learned[spellID] ~= before then dirty = true end
+end
+
+function timing.WorldEntered(instance, canReload, reload)
+    local exitedDungeon = lastInstance == "party" and instance == "none"
+    lastInstance = instance
+    worldGeneration = worldGeneration + 1
+    if not exitedDungeon or not dirty or timing.GetLearningMode() ~= "checkpoint" then return end
+    local generation = worldGeneration
+    local function checkpoint(attempt)
+        if generation ~= worldGeneration or timing.GetLearningMode() ~= "checkpoint" then return end
+        if not canReload() then
+            if attempt < 6 then C_Timer.After(5, function() checkpoint(attempt + 1) end) end
+            return
+        end
+        if reload then reload() end
+    end
+    C_Timer.After(5, function() checkpoint(1) end)
+end
+
 function timing.UsesCharges(spellID, readable)
     if readable ~= nil then chargeStates[spellID] = readable end
     return chargeStates[spellID]
@@ -22,13 +145,26 @@ end
 
 function timing.ObserveCooldown(spellID, start, duration, variable)
     if not (positiveTime(duration) and start > 0) then return end
-    local sample = observations[spellID]
+    local previous = observations[spellID] or savedSample(spellID)
+    if previous and previous.variable then return end
+    local observedAt = GetServerTime and math.floor(GetServerTime() - GetTime() + start + 0.5)
+    local sample = previous
     if variable or (sample and math.abs(sample.duration - duration) > 0.05) then
-        observations[spellID] = { duration = duration, variable = true }
+        sample = { duration = duration, variable = true }
     elseif not sample then
-        observations[spellID] = { start = start, duration = duration }
-    elseif not sample.variable and start > sample.start + 0.05 then
-        sample.start, sample.stable = start, true
+        sample = { start = start, duration = duration, observedAt = observedAt }
+    elseif not sample.stable and ((sample.start and start > sample.start + 0.05)
+        or (not sample.start and observedAt and type(sample.observedAt) == "number" and observedAt > sample.observedAt + 1)) then
+        sample = { start = start, duration = duration, observedAt = observedAt, stable = true }
+    end
+    observations[spellID] = sample
+    if sample ~= previous and timing.IsLearning() then
+        local saved = savedCooldowns(true)
+        if saved then
+            saved[spellID] = { duration = sample.duration, observedAt = sample.observedAt,
+                stable = sample.stable, variable = sample.variable }
+            dirty = true
+        end
     end
 end
 
@@ -36,9 +172,10 @@ function timing.Cooldown(rule, spellID, usesCharges)
     if usesCharges == true then return nil end
     local override = rule.durationOverride
     if positiveTime(override) then return override, "override" end
-    local sample = observations[spellID]
+    local persisted = savedSample(spellID)
+    local sample = observations[spellID] or persisted
     if sample and sample.variable then return nil end
-    if sample and sample.stable and usesCharges == false then return sample.duration, "observed" end
+    if sample and sample.stable and (usesCharges == false or sample == persisted) then return sample.duration, "observed" end
     local entry = ns.fixedSpellTimings and ns.fixedSpellTimings[spellID]
     if entry and entry.cooldown and (not sample or math.abs(sample.duration - entry.cooldown) <= 0.05) then
         return entry.cooldown, "fixed"

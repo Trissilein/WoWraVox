@@ -76,8 +76,9 @@ const prelude = [
   "GetServerTime = GetServerTime or function() return os.time() end",
   "CreateFrame = function() local frame = {} function frame:RegisterEvent() end function frame:SetScript() end return frame end",
   "addonNamespace.Locales = { enUS = {} }",
+  "StaticPopupDialogs = {}",
   "addonNamespace.Profiles = { RuleMatchesCurrentSpecialization = function() return true end }",
-  "addonNamespace.SkillTracking = { Configure = function() end, Scan = function() end, ResetAll = function() end }",
+  "addonNamespace.SkillTracking = { Configure = function() end, Scan = function() end, ResetAll = function() end, RefreshLearningCooldowns = function() end }",
 ].join("\n");
 const program = [
   "local addonName = 'WoWraVox'",
