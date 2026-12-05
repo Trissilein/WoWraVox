@@ -1444,9 +1444,10 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
         function object:SetBackdrop() end
         function object:SetBackdropColor() end
         function object:SetBackdropBorderColor() end
-        function object:SetPoint(point, _, _, x, y)
+        function object:ClearAllPoints() self.points = nil end
+        function object:SetPoint(point, relativeTo, _, x, y)
             self.points = self.points or {}
-            self.points[point] = { x, y }
+            self.points[point] = { x, y, relativeTo }
         end
         function object:SetTexture(value) self.texture = value end
         function object:SetVertexColor(r, g, b) self.vertexColor = { r, g, b } end
@@ -1460,6 +1461,7 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
         function object:Hide() self.shown = false end
         function object:Show() self.shown = true end
         function object:SetShown(value) self.shown = value end
+        function object:IsShown() return self.shown end
         function object:SetText(value) self.value = value end
         function object:CreateTexture()
             return newUIObject()
@@ -1582,16 +1584,28 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
         and glow.points.BOTTOMRIGHT[1] == 64 and glow.points.BOTTOMRIGHT[2] == -41
         and glow.vertexColor[1] == 0.2 and glow.vertexColor[2] == 0.4 and glow.vertexColor[3] == 0.8
         and reusedFrame.glowPulse.animations.Alpha.SetToAlphaArgs[1] == 0.5)
+    check("text-only alerts center the glow on the text",
+        glow.points.TOPLEFT[3] == reusedFrame.text and glow.points.BOTTOMRIGHT[3] == reusedFrame.text)
     glowHide()
     popGlow.scripts.OnFinished()
     check("expiry stops the glow and a stale entrance cannot restart it",
         not reusedFrame.shown and not reusedFrame.alertGlow.shown and not reusedFrame.glowPulse.playing)
     current.screenProfiles.apply.glow = ns.normalizeScreenGlow()
+    current.screenProfiles.apply.iconEnabled = true
+    current.screenProfiles.apply.iconMode, current.screenProfiles.apply.iconTexture = "fixed", 134400
     ns.showScreenText(current, "apply", "pulse again")
     popGlow.scripts.OnFinished()
     check("a reused glow picks up the latest settings",
         reusedFrame.alertGlow == glow and glow.points.TOPLEFT[1] == -38 and glow.points.TOPLEFT[2] == 28
         and glow.vertexColor[2] == 0.57 and reusedFrame.glowPulse.animations.Alpha.SetToAlphaArgs[1] == 0.86)
+    check("an icon beside the text does not shift the glow",
+        reusedFrame.icon:IsShown() and glow.points.TOPLEFT[3] == reusedFrame.text
+        and glow.points.BOTTOMRIGHT[3] == reusedFrame.text)
+    ns.showScreenText(current, "apply", "")
+    popGlow.scripts.OnFinished()
+    check("icon-only alerts center the glow on the icon",
+        not reusedFrame.text:IsShown() and glow.points.TOPLEFT[3] == reusedFrame.icon
+        and glow.points.BOTTOMRIGHT[3] == reusedFrame.icon)
     current.screenProfiles.apply.animation = "none"
     ns.showScreenText(current, "apply", "plain")
     check("a new plain alert clears a running glow", reusedFrame.shown and not reusedFrame.alertGlow.shown

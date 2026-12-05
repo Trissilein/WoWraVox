@@ -2515,8 +2515,10 @@ function ns.startScreenGlow(frame)
     end
     local settings = frame.glowSettings or ns.normalizeScreenGlow()
     local glow = frame.alertGlow
-    glow:SetPoint("TOPLEFT", frame, "TOPLEFT", -settings.width, settings.height)
-    glow:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", settings.width, -settings.height)
+    local anchor = frame.text:IsShown() and frame.text or frame.icon
+    glow:ClearAllPoints()
+    glow:SetPoint("TOPLEFT", anchor, "TOPLEFT", -settings.width, settings.height)
+    glow:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMRIGHT", settings.width, -settings.height)
     glow:SetVertexColor(settings.color.r, settings.color.g, settings.color.b)
     frame.glowAlpha:SetFromAlpha(settings.brightness * (0.18 / 86))
     frame.glowAlpha:SetToAlpha(settings.brightness / 100)
