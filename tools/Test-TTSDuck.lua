@@ -27,6 +27,7 @@ end
 -- so the harness loads it through this hook
 local Duck = ns.TTSDuck
 local function num(name) return tonumber(cvars[name]) end
+local function close(a, b) return math.abs(a - b) < 1e-9 end
 
 WoWraVoxDB = { settings = { duckGameSounds = false } }
 WoWraVoxProfilesDB = {}
@@ -105,23 +106,28 @@ check("a missing or non-numeric CVar is skipped",
 Duck.Restore()
 check("after skipping, everything else is restored", cvars.Sound_SFXVolume == "1")
 
--- the options slider: percent of the CURRENT volumes, clamped to 10 .. 90
+-- the options slider: percent of the CURRENT volumes, clamped to 5 .. 90
 WoWraVoxProfilesDB = {}
 cvars.Sound_AmbienceVolume, cvars.Sound_MusicVolume = "0.6", "0.4" -- back to normal values after the skipped-CVar case
 WoWraVoxDB.settings.duckPercent = 80
 Duck.Begin(4)
 check("lowered by 80 %: 20 % of each current volume remains",
-    num("Sound_SFXVolume") == 0.2 and num("Sound_AmbienceVolume") == 0.12 and num("Sound_MusicVolume") == 0.08
+    close(num("Sound_SFXVolume"), 0.2) and close(num("Sound_AmbienceVolume"), 0.12)
+    and close(num("Sound_MusicVolume"), 0.08)
     and num("Sound_DialogVolume") == 1, tostring(cvars.Sound_SFXVolume) .. "/" .. tostring(cvars.Sound_AmbienceVolume))
 Duck.Restore()
 check("after 80 %, the originals are back", cvars.Sound_SFXVolume == "1" and cvars.Sound_AmbienceVolume == "0.6")
-WoWraVoxDB.settings.duckPercent = 5
+WoWraVoxDB.settings.duckPercent = 1
 Duck.Begin(4)
-check("a value below the slider range is treated as 10 %", num("Sound_SFXVolume") == 0.9, tostring(cvars.Sound_SFXVolume))
+check("a value below the slider range is treated as 5 %", close(num("Sound_SFXVolume"), 0.95))
+Duck.Restore()
+WoWraVoxDB.settings.duckPercent = 17
+Duck.Begin(4)
+check("a value between five-percent steps is rounded to the closest step", close(num("Sound_SFXVolume"), 0.85))
 Duck.Restore()
 WoWraVoxDB.settings.duckPercent = 999
 Duck.Begin(4)
-check("a value above the slider range is treated as 90 %", num("Sound_SFXVolume") == 0.1, tostring(cvars.Sound_SFXVolume))
+check("a value above the slider range is treated as 90 %", close(num("Sound_SFXVolume"), 0.1))
 Duck.Restore()
 WoWraVoxDB.settings.duckPercent = nil
 Duck.Begin(4)
@@ -173,6 +179,70 @@ check("the prepared safety timer is 3 s plus the lead", timers[#timers].seconds 
 runTimers()
 check("a prepared announcement that never comes restores after the safety timer", cvars.Sound_SFXVolume == "1")
 WoWraVoxDB.settings.duckLead = nil
+
+-- Very low game volumes must still scale and survive repeated announcements exactly.
+local originalSFX, originalAmbience, originalMusic = "0.036", "0.008", "0.0045"
+cvars.Sound_SFXVolume, cvars.Sound_AmbienceVolume, cvars.Sound_MusicVolume =
+    originalSFX, originalAmbience, originalMusic
+WoWraVoxDB.settings.duckPercent = 80
+for _ = 1, 4 do
+    Duck.Begin(4)
+    check("80 % ducks low volumes without rounding a channel to zero",
+        close(num("Sound_SFXVolume"), 0.0072) and close(num("Sound_AmbienceVolume"), 0.0016)
+        and close(num("Sound_MusicVolume"), 0.0009))
+    Duck.Restore()
+    check("each cycle restores all original low volumes",
+        cvars.Sound_SFXVolume == originalSFX and cvars.Sound_AmbienceVolume == originalAmbience
+        and cvars.Sound_MusicVolume == originalMusic)
+end
+
+-- A rejected restore keeps its original even if another utterance starts before the retry.
+cvars.Sound_SFXVolume, cvars.Sound_AmbienceVolume, cvars.Sound_MusicVolume = "1", "0.6", "0.4"
+WoWraVoxDB.settings.duckPercent = 50
+local writeVolume, blocked = SetCVar, true
+SetCVar = function(name, value)
+    if blocked and name == "Sound_SFXVolume" and tonumber(value) == 1 then return false end
+    return writeVolume(name, value)
+end
+timers = {}
+Duck.Begin(4)
+Duck.Restore()
+check("a rejected restore keeps only that channel's original",
+    num("Sound_SFXVolume") == 0.5 and WoWraVoxProfilesDB.duckSaved.Sound_SFXVolume == "1"
+    and WoWraVoxProfilesDB.duckSaved.Sound_AmbienceVolume == nil and num("Sound_AmbienceVolume") == 0.6)
+local retry = timers[#timers]
+Duck.Begin(4)
+blocked = false
+retry.fn()
+check("a new utterance ducks from the retained original and invalidates the old retry",
+    num("Sound_SFXVolume") == 0.5 and num("Sound_AmbienceVolume") == 0.3)
+Duck.Restore()
+check("a later successful restore clears the retained original",
+    num("Sound_SFXVolume") == 1 and WoWraVoxProfilesDB.duckSaved == nil)
+
+blocked = true
+timers = {}
+Duck.Begin(4)
+Duck.Restore()
+runTimers()
+check("a failed timed retry still keeps the original", WoWraVoxProfilesDB.duckSaved.Sound_SFXVolume == "1")
+blocked = false
+events.OnEvent(events, "PLAYER_REGEN_ENABLED")
+check("combat end retries an outstanding restore", num("Sound_SFXVolume") == 1 and WoWraVoxProfilesDB.duckSaved == nil)
+SetCVar = writeVolume
+
+local getVolume = GetCVar
+Duck.Begin(4)
+GetCVar = function(name)
+    if name == "Sound_SFXVolume" then return nil end
+    return getVolume(name)
+end
+check("an unreadable restore retains the original without throwing",
+    pcall(Duck.Restore) and WoWraVoxProfilesDB.duckSaved.Sound_SFXVolume == "1")
+GetCVar = getVolume
+runTimers()
+check("a timed retry clears the original after readback succeeds", WoWraVoxProfilesDB.duckSaved == nil)
+
 
 -- without any saved-variables table nothing happens and nothing errors
 WoWraVoxProfilesDB = nil

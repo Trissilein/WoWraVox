@@ -1299,7 +1299,7 @@ local function initializeDatabase()
     settings.tooltipIDs = settings.tooltipIDs ~= false
     settings.estimatedAuraWarnings = settings.estimatedAuraWarnings ~= false
     settings.duckGameSounds = settings.duckGameSounds == true
-    settings.duckPercent = math.max(10, math.min(90, math.floor((tonumber(settings.duckPercent) or 50) / 5 + 0.5) * 5))
+    settings.duckPercent = math.max(5, math.min(90, math.floor((tonumber(settings.duckPercent) or 50) / 5 + 0.5) * 5))
     settings.duckLead = math.max(-0.2, math.min(0, math.floor((tonumber(settings.duckLead) or 0) * 20 + 0.5) / 20))
     local validFont = false
     for _, choice in ipairs(SCREEN_FONT_CHOICES) do
@@ -11068,7 +11068,7 @@ function ns.createSettingsPanel()
         local duckSlider = makeVolumeSlider(settingsPanel, "TOPLEFT", settingsPanel, 0, 0, function(value)
             WoWraVoxDB.settings.duckPercent = value
             duckValue:SetText(tostring(value) .. "%")
-        end, 10, 90, 5, 110)
+        end, 5, 90, 5, 110)
         if duckSlider.Low then duckSlider.Low:SetText("") end
         if duckSlider.High then duckSlider.High:SetText("") end
         duckValue:SetPoint("LEFT", duckSlider, "RIGHT", 8, 0)

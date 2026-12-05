@@ -10,7 +10,7 @@ local _, ns = ...
 local Duck = {}
 ns.TTSDuck = Duck
 
-Duck.AMOUNT = 0.5      -- default when the setting duckPercent (options slider, 10..90 in steps of 5) is missing
+Duck.AMOUNT = 0.5      -- default when the setting duckPercent (options slider, 5..90 in steps of 5) is missing
 Duck.MAX_SECONDS = 12  -- the volumes always come back after this, whatever the engine reports
 Duck.TAIL = 0.3        -- seconds to wait after the last utterance ends (back-to-back messages stay ducked)
 Duck.LEAD = 0          -- default timing in seconds (setting duckLead, -0.2 .. 0): lower and speak in the same moment
@@ -30,55 +30,84 @@ local function enabled()
     return type(db) == "table" and type(db.settings) == "table" and db.settings.duckGameSounds == true
 end
 
--- How much quieter, 0.10 .. 0.90: the slider setting (steps of 5 %), else the default.
+-- How much quieter, 0.05 .. 0.90: the slider setting (steps of 5 %), else the default.
 local function amount()
     local db = WoWraVoxDB
     local percent = type(db) == "table" and type(db.settings) == "table" and tonumber(db.settings.duckPercent)
     if not percent then return Duck.AMOUNT end
-    return math.max(10, math.min(90, percent)) / 100
+    return math.max(5, math.min(90, math.floor(percent / 5 + 0.5) * 5)) / 100
 end
 
 local function store()
     return type(WoWraVoxProfilesDB) == "table" and WoWraVoxProfilesDB or nil
 end
 
--- Puts the saved original volumes back (also the leftovers of a crashed session).
-function Duck.Restore(reason)
-    local root = store()
-    local original = root and root.duckSaved
-    if type(original) == "table" then
-        local parts = {}
-        for name, value in pairs(original) do
-            pcall(SetCVar, name, value)
-            parts[#parts + 1] = name:gsub("^Sound_", ""):gsub("Volume$", "") .. "=" .. tostring(value)
-        end
-        root.duckSaved = nil
-        table.sort(parts)
-        log("restored (" .. tostring(reason or "manual") .. ") " .. table.concat(parts, " "))
-    end
-    pending, ducked = 0, false
-    token = token + 1
+local function readVolume(name)
+    local ok, value = pcall(GetCVar, name)
+    if ok and tonumber(value) then return value end
+    return nil
 end
 
--- Records the original volumes (once) and lowers them; the volumes are only ever lowered from the recorded originals.
-local function lower(root)
-    if type(root.duckSaved) ~= "table" then -- an existing record holds the true originals (earlier crash): keep it
-        local original = {}
-        for _, name in ipairs(Duck.CVARS) do
-            local ok, value = pcall(GetCVar, name)
-            if ok and tonumber(value) then original[name] = value end
+-- Keep each original until the game reports it restored.
+function Duck.Restore(reason, retry)
+    pending, ducked = 0, false
+    token = token + 1
+    local root = store()
+    local original = root and root.duckSaved
+    if type(original) ~= "table" then return end
+
+    local restored, outstanding = {}, {}
+    for name, value in pairs(original) do
+        pcall(SetCVar, name, value)
+        local expected, current = tonumber(value), tonumber(readVolume(name))
+        local label = name:gsub("^Sound_", ""):gsub("Volume$", "") .. "=" .. tostring(value)
+        -- WoW stores volume CVars as floats, so accept their round-trip precision.
+        if expected and current and math.abs(current - expected) <= math.abs(expected) * 1e-6 then
+            original[name] = nil
+            restored[#restored + 1] = label
+        else
+            outstanding[#outstanding + 1] = label
         end
-        root.duckSaved = original
     end
-    local keep = 1 - amount() -- the current volume (the recorded original) times what stays
+    reason = tostring(reason or "manual")
+    if #restored > 0 then
+        table.sort(restored)
+        log("restored (" .. reason .. ") " .. table.concat(restored, " "))
+    end
+    if #outstanding == 0 then
+        root.duckSaved = nil
+        return
+    end
+
+    table.sort(outstanding)
+    log("restore pending (" .. reason .. ") " .. table.concat(outstanding, " "))
+    if reason ~= "logout" and not retry then
+        local mine = token
+        C_Timer.After(0.5, function()
+            if mine == token then Duck.Restore(reason, true) end
+        end)
+    end
+end
+
+-- Save originals before lowering any channel. Keep any originals left by an interrupted restore.
+local function lower(root)
+    local original = type(root.duckSaved) == "table" and root.duckSaved or {}
+    for _, name in ipairs(Duck.CVARS) do
+        if original[name] == nil then original[name] = readVolume(name) end
+    end
+    root.duckSaved = original
+    local fraction = amount()
     local parts = {}
-    for name, value in pairs(root.duckSaved) do
-        local lowered = string.format("%.2f", tonumber(value) * keep)
-        pcall(SetCVar, name, lowered)
-        parts[#parts + 1] = name:gsub("^Sound_", ""):gsub("Volume$", "") .. " " .. tostring(value) .. "->" .. lowered
+    for _, name in ipairs(Duck.CVARS) do
+        local value = tonumber(original[name])
+        if value then
+            local lowered = value * (1 - fraction)
+            pcall(SetCVar, name, lowered)
+            parts[#parts + 1] = name:gsub("^Sound_", ""):gsub("Volume$", "") .. " " .. tostring(value) .. "->" .. tostring(lowered)
+        end
     end
     table.sort(parts)
-    log("lowered by " .. math.floor(amount() * 100 + 0.5) .. "% " .. table.concat(parts, ", "))
+    log("lowered by " .. math.floor(fraction * 100 + 0.5) .. "% " .. table.concat(parts, ", "))
 end
 
 -- How long before a scheduled announcement the volumes are lowered, in seconds, 0 .. 0.20 (options slider "Timing",
@@ -137,11 +166,17 @@ local function finished()
 end
 
 Duck.frame = CreateFrame("Frame")
-for _, event in ipairs({ "PLAYER_LOGIN", "PLAYER_LOGOUT", "VOICE_CHAT_TTS_PLAYBACK_FINISHED",
+for _, event in ipairs({ "PLAYER_LOGIN", "PLAYER_LOGOUT", "PLAYER_REGEN_ENABLED", "VOICE_CHAT_TTS_PLAYBACK_FINISHED",
     "VOICE_CHAT_TTS_PLAYBACK_FAILED" }) do
     pcall(Duck.frame.RegisterEvent, Duck.frame, event)
 end
 Duck.frame:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_LOGIN" or event == "PLAYER_LOGOUT" then Duck.Restore(event == "PLAYER_LOGIN" and "login" or "logout")
-    else finished() end
+    if event == "PLAYER_LOGIN" or event == "PLAYER_LOGOUT" then
+        Duck.Restore(event == "PLAYER_LOGIN" and "login" or "logout")
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        local root = store()
+        if not ducked and root and root.duckSaved then Duck.Restore("combat ended") end
+    else
+        finished()
+    end
 end)
