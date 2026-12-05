@@ -11754,6 +11754,50 @@ function ns.createSettingsPanel()
             heading:SetPoint("TOPLEFT", window, "TOPLEFT", 16, -14)
             local close = CreateFrame("Button", nil, window, "UIPanelCloseButton")
             close:SetPoint("TOPRIGHT", window, "TOPRIGHT", -4, -4)
+            window:SetMovable(true)
+            window:SetResizable(true)
+            local dragBar = CreateFrame("Frame", nil, window)
+            dragBar:SetPoint("TOPLEFT", window, "TOPLEFT", 9, -5)
+            dragBar:SetPoint("TOPRIGHT", close, "TOPLEFT", -3, 0)
+            dragBar:SetHeight(26)
+            dragBar:EnableMouse(true)
+            dragBar:RegisterForDrag("LeftButton")
+            dragBar:SetScript("OnDragStart", function() window:StartMoving() end)
+            dragBar:SetScript("OnDragStop", function() window:StopMovingOrSizing() end)
+            local grip = CreateFrame("Button", nil, window)
+            grip:SetSize(18, 18)
+            grip:SetPoint("BOTTOMRIGHT", window, "BOTTOMRIGHT", -5, 5)
+            grip:SetFrameLevel(window:GetFrameLevel() + 10)
+            grip:SetNormalTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Up]])
+            grip:SetHighlightTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Highlight]])
+            grip:SetPushedTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Down]])
+            addHelpTooltip(grip, "Resize window", "Drag the corner to resize the learning overview.")
+
+            local root = type(WoWraVoxProfilesDB) == "table" and WoWraVoxProfilesDB or nil
+            local preferences = root and root.learningOverview
+            if type(preferences) ~= "table" then
+                preferences = {}
+                if root then root.learningOverview = preferences end
+            end
+            local compact = preferences.compact == true
+            local function finishResize()
+                if not grip.sizing then return end
+                grip.sizing = nil
+                window:StopMovingOrSizing()
+                preferences.width = math.floor(window:GetWidth() + 0.5)
+                preferences.height = math.floor(window:GetHeight() + 0.5)
+            end
+            grip:SetScript("OnMouseDown", function(_, button)
+                if button ~= "LeftButton" then return end
+                local left, top = window:GetLeft(), window:GetTop()
+                if left and top then
+                    window:ClearAllPoints()
+                    window:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+                end
+                grip.sizing = true
+                window:StartSizing("BOTTOMRIGHT")
+            end)
+            grip:SetScript("OnMouseUp", finishResize)
             local status = createLabel(window, "", "WoWraVoxFontHighlightSmall")
             status:SetPoint("TOPLEFT", window, "TOPLEFT", 16, -40)
             local checkpoint = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
@@ -11769,6 +11813,10 @@ function ns.createSettingsPanel()
             refresh:SetPoint("TOPRIGHT", window, "TOPRIGHT", -16, -57)
             refresh:SetText(L("Refresh overview"))
             ns.Skin.Register(refresh, "button")
+            local density = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+            density:SetSize(125, 24)
+            density:SetPoint("RIGHT", refresh, "LEFT", -7, 0)
+            ns.Skin.Register(density, "button")
 
             local selectedSession = 1
             local tabs = {}
@@ -11785,7 +11833,6 @@ function ns.createSettingsPanel()
                 tabs[index] = button
             end
             local sessionTime = createLabel(window, "", "WoWraVoxFontHighlightSmall")
-            sessionTime:SetPoint("TOPLEFT", window, "TOPLEFT", 17, -121)
             sessionTime:SetTextColor(0.7, 0.75, 0.83)
 
             local groups = {
@@ -11805,35 +11852,29 @@ function ns.createSettingsPanel()
                 hover:SetAllPoints()
                 hover:SetColorTexture(group[2], group[3], group[4], 0.18)
                 local number = createLabel(card, "", "GameFontNormalLarge")
-                number:SetPoint("TOPLEFT", card, "TOPLEFT", 8, -6)
                 number:SetTextColor(group[2], group[3], group[4])
                 local label = createLabel(card, group[5], "WoWraVoxFontHighlightSmall")
-                label:SetPoint("TOPLEFT", card, "TOPLEFT", 8, -27)
-                label:SetPoint("TOPRIGHT", card, "TOPRIGHT", -5, -27)
                 label:SetJustifyH("LEFT")
-                label:SetWordWrap(true)
-                cards[index] = { frame = card, number = number }
+                label:SetMaxLines(1)
+                cards[index] = { frame = card, number = number, label = label }
                 addHelpTooltip(card, group[1], "Jump to this category")
             end
 
             local statsDetail = createLabel(window, "", "WoWraVoxFontHighlightSmall")
-            statsDetail:SetPoint("TOPLEFT", window, "TOPLEFT", 17, -199)
-            statsDetail:SetPoint("TOPRIGHT", window, "TOPRIGHT", -17, -199)
             statsDetail:SetJustifyH("LEFT")
             statsDetail:SetTextColor(0.7, 0.75, 0.83)
             local scroll = CreateFrame("ScrollFrame", nil, window, "UIPanelScrollFrameTemplate")
-            scroll:SetPoint("TOPLEFT", window, "TOPLEFT", 16, -272)
-            scroll:SetPoint("BOTTOMRIGHT", window, "BOTTOMRIGHT", -34, 16)
             local body = CreateFrame("Frame", nil, scroll)
             scroll:SetScrollChild(body)
             local empty = createLabel(body, "", "WoWraVoxFontHighlight")
             empty:SetPoint("TOPLEFT", body, "TOPLEFT", 8, -10)
             local stateLabel = { active = "Learning active", paused = "Learning paused", off = "Learning off" }
             local details = { aura = "Aura duration", cooldown = "Cooldown" }
-            local headers, rows = {}, {}
+            local headers, order = {}, { 1, 2, 3, 4 }
             local grouped, sessionPanels, panelState = {}, {}, nil
             local sortMode = "priority"
-            local renderRows
+            local rowStride = 49
+            local syncSections, animateSections
 
             local sorts = {
                 { key = "priority", label = "By priority" },
@@ -11843,12 +11884,11 @@ function ns.createSettingsPanel()
             local sort = createScreenChoiceDropdown(window, 155, sorts, function(choice) return choice.key end,
                 function(choice) return L(choice.label) end, function(key)
                     sortMode = key
-                    renderRows(nil, true)
+                    syncSections(true)
                 end)
             sort.screenValue = sortMode
             UIDropDownMenu_SetSelectedValue(sort, sortMode)
             UIDropDownMenu_SetText(sort, L(sorts[1].label))
-            ns.Layout.placeDropdown(sort, window, 16, -232, 155)
 
             local collapseAll = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
             collapseAll:SetSize(107, 24)
@@ -11863,7 +11903,7 @@ function ns.createSettingsPanel()
             for _, button in ipairs({ expandAll, collapseAll }) do
                 button:SetScript("OnClick", function(self)
                     for index in ipairs(groups) do panelState.open[index] = self == expandAll end
-                    renderRows(nil, true)
+                    animateSections()
                 end)
             end
 
@@ -11880,20 +11920,17 @@ function ns.createSettingsPanel()
                 return table.concat(parts, " ")
             end
 
-            local function makeRow()
-                local row = CreateFrame("Frame", nil, body)
-                row:SetHeight(47)
+            local function makeRow(parent)
+                local row = CreateFrame("Frame", nil, parent)
                 local bg = row:CreateTexture(nil, "BACKGROUND")
                 bg:SetAllPoints()
                 bg:SetColorTexture(0.13, 0.15, 0.19, 0.76)
                 row.icon = row:CreateTexture(nil, "ARTWORK")
-                row.icon:SetSize(30, 30)
                 row.icon:SetPoint("LEFT", row, "LEFT", 8, 0)
                 row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
                 row.value = createLabel(row, "", "WoWraVoxFontHighlight")
                 row.value:SetPoint("RIGHT", row, "RIGHT", -9, 0)
                 row.name = createLabel(row, "", "WoWraVoxFontHighlight")
-                row.name:SetPoint("TOPLEFT", row, "TOPLEFT", 46, -7)
                 row.name:SetJustifyH("LEFT")
                 row.name:SetMaxLines(1)
                 row.detail = createLabel(row, "", "WoWraVoxFontHighlightSmall")
@@ -11917,6 +11954,11 @@ function ns.createSettingsPanel()
             end
 
             local function populateRow(row, entry, group, index)
+                row:SetHeight(rowStride - 2)
+                row.icon:SetSize(compact and 21 or 30, compact and 21 or 30)
+                row.name:ClearAllPoints()
+                row.name:SetPoint(compact and "LEFT" or "TOPLEFT", row, compact and "LEFT" or "TOPLEFT",
+                    compact and 36 or 46, compact and 0 or -7)
                 row.spellID = entry.spellID
                 local spell = getSpellInfo(entry.spellID)
                 local icon = spell and spell.iconID
@@ -11932,14 +11974,15 @@ function ns.createSettingsPanel()
                 local useCount = (entry.uses or 0) > 0 and L("%d used"):format(entry.uses) or nil
                 row.detail:SetText(useCount and body:GetWidth() >= 500 and detail .. "  ·  " .. useCount or detail)
                 row.detail:SetTextColor(group[2], group[3], group[4])
+                row.detail:SetShown(not compact)
                 row.value:SetText(correction and (formatDuration(entry.predictedDuration) .. " → " ..
                     formatDuration(entry.readableDuration)) or (entry.state ~= "variable" and entry.duration
                     and formatDuration(entry.duration) or ""))
-                local textWidth = math.max(1, body:GetWidth() - 69 - row.value:GetStringWidth())
+                local textWidth = math.max(1, body:GetWidth() - (compact and 59 or 69) - row.value:GetStringWidth())
                 row.name:SetWidth(textWidth)
                 row.detail:SetWidth(textWidth)
                 local usage = {}
-                if useCount and (body:GetWidth() < 500 or entry.source == "legacy") then
+                if useCount and (compact or body:GetWidth() < 500 or entry.source == "legacy") then
                     usage[#usage + 1] = useCount .. (entry.source == "legacy" and " (" .. L("Previous cache") .. ")" or "")
                 end
                 if (entry.verified or 0) > 0 or (entry.corrected or 0) > 0 then
@@ -11961,6 +12004,12 @@ function ns.createSettingsPanel()
                 return result
             end
 
+            local function setHeaderExpanded(header, expanded)
+                header.arrow:SetTexture(expanded and [[Interface\Buttons\UI-MinusButton-Up]]
+                    or [[Interface\Buttons\UI-PlusButton-Up]])
+                ns.Skin.SetState(header.arrow, expanded and "expanded" or "collapsed")
+            end
+
             local function makeHeader(index, group)
                 local header = CreateFrame("Button", nil, body)
                 header:SetHeight(31)
@@ -11970,23 +12019,73 @@ function ns.createSettingsPanel()
                 local hover = header:CreateTexture(nil, "HIGHLIGHT")
                 hover:SetAllPoints()
                 hover:SetColorTexture(group[2], group[3], group[4], 0.15)
-                header.arrow = createLabel(header, "", "GameFontNormalLarge")
+                header.arrow = header:CreateTexture(nil, "ARTWORK")
+                header.arrow:SetSize(14, 14)
                 header.arrow:SetPoint("LEFT", header, "LEFT", 9, 0)
-                header.arrow:SetTextColor(group[2], group[3], group[4])
+                ns.Skin.Register(header.arrow, "chevron")
                 local label = createLabel(header, group[1], "WoWraVoxFontNormal")
                 label:SetPoint("LEFT", header, "LEFT", 29, 0)
                 label:SetTextColor(group[2], group[3], group[4])
                 header.count = createLabel(header, "", "WoWraVoxFontHighlightSmall")
                 header.count:SetPoint("RIGHT", header, "RIGHT", -10, 0)
+                header.clip = CreateFrame("Frame", nil, body)
+                header.clip:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
+                header.clip:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -2)
+                if header.clip.SetClipsChildren then header.clip:SetClipsChildren(true) end
+                header.rows, header.reveal = {}, 0
                 header:SetScript("OnClick", function()
                     panelState.open[index] = not panelState.open[index]
-                    renderRows()
+                    animateSections()
                 end)
                 return header
             end
 
-            renderRows = function(jumpIndex, resetScroll)
-                local order = { 1, 2, 3, 4 }
+            local function reflow()
+                local y = 0
+                for _, index in ipairs(order) do
+                    local header = headers[index]
+                    if header and header:IsShown() then
+                        header.offset = y
+                        header:ClearAllPoints()
+                        header:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y)
+                        header:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -y)
+                        header.clip:SetHeight(math.max(1, header.reveal))
+                        header.clip:SetShown(header.reveal > 0)
+                        local fullHeight = #grouped[index] * rowStride
+                        header.clip:SetAlpha(fullHeight > 0 and math.min(1, header.reveal / fullHeight * 2) or 0)
+                        y = y + header:GetHeight() + 8 + header.reveal
+                    end
+                end
+                body:SetHeight(math.max(36, y))
+                if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
+                return math.max(0, body:GetHeight() - scroll:GetHeight())
+            end
+
+            local function placeControls()
+                body:SetWidth(window:GetWidth() - 50)
+                density:SetText(L(compact and "Detailed view" or "Compact view"))
+                sessionTime:ClearAllPoints()
+                sessionTime:SetPoint("TOPLEFT", window, "TOPLEFT", 17, compact and -115 or -121)
+                statsDetail:ClearAllPoints()
+                statsDetail:SetPoint("TOPLEFT", window, "TOPLEFT", 17, compact and -171 or -199)
+                statsDetail:SetPoint("TOPRIGHT", window, "TOPRIGHT", -17, compact and -171 or -199)
+                ns.Layout.placeDropdown(sort, window, 16, compact and -198 or -232, 155)
+                collapseAll:ClearAllPoints()
+                collapseAll:SetPoint("TOPRIGHT", window, "TOPRIGHT", -16, compact and -201 or -235)
+                scroll:ClearAllPoints()
+                scroll:SetPoint("TOPLEFT", window, "TOPLEFT", 16, compact and -236 or -272)
+                scroll:SetPoint("BOTTOMRIGHT", window, "BOTTOMRIGHT", -34, 26)
+                local tabWidth = math.floor((window:GetWidth() - 40) / 2)
+                for index, button in ipairs(tabs) do
+                    button:ClearAllPoints()
+                    button:SetPoint("TOPLEFT", window, "TOPLEFT", 16 + (index - 1) * (tabWidth + 8), compact and -82 or -88)
+                    button:SetWidth(tabWidth)
+                end
+            end
+
+            syncSections = function(resetScroll)
+                window:SetScript("OnUpdate", nil)
+                order = { 1, 2, 3, 4 }
                 if sortMode == "count" then
                     table.sort(order, function(a, b)
                         if #grouped[a] == #grouped[b] then return a < b end
@@ -11996,56 +12095,94 @@ function ns.createSettingsPanel()
                     table.sort(order, function(a, b) return L(groups[a][5]):lower() < L(groups[b][5]):lower() end)
                 end
 
+                rowStride = compact and 30 or 49
                 local cardWidth = math.floor((window:GetWidth() - 56) / #cards)
-                local targetScroll = resetScroll and 0 or scroll:GetVerticalScroll()
-                local y, rowIndex = 0, 0
+                local inlineCards = compact and cardWidth >= 124
                 for position, index in ipairs(order) do
                     local group, card = groups[index], cards[index]
                     local entriesInGroup = grouped[index]
                     card.frame:ClearAllPoints()
-                    card.frame:SetPoint("TOPLEFT", window, "TOPLEFT", 16 + (position - 1) * (cardWidth + 8), -144)
+                    card.frame:SetPoint("TOPLEFT", window, "TOPLEFT", 16 + (position - 1) * (cardWidth + 8), compact and -132 or -144)
                     card.frame:SetWidth(cardWidth)
+                    card.frame:SetHeight(compact and (inlineCards and 27 or 33) or 48)
                     card.frame:SetEnabled(#entriesInGroup > 0)
                     card.frame:SetAlpha(#entriesInGroup > 0 and 1 or 0.45)
                     card.number:SetText(tostring(#entriesInGroup))
+                    card.number:ClearAllPoints()
+                    card.label:ClearAllPoints()
+                    card.label:SetText(L(compact and index == 3 and "New" or group[5]))
+                    if inlineCards then
+                        card.number:SetPoint("RIGHT", card.frame, "RIGHT", -8, 0)
+                        card.label:SetPoint("LEFT", card.frame, "LEFT", 8, 0)
+                        card.label:SetPoint("RIGHT", card.number, "LEFT", -6, 0)
+                    else
+                        card.number:SetPoint("TOPLEFT", card.frame, "TOPLEFT", 8, compact and -2 or -6)
+                        card.label:SetPoint("TOPLEFT", card.frame, "TOPLEFT", 8, compact and -18 or -27)
+                        card.label:SetPoint("TOPRIGHT", card.frame, "TOPRIGHT", -5, compact and -18 or -27)
+                    end
                     if #entriesInGroup > 0 then
-                        if jumpIndex == index then targetScroll = y end
                         local header = headers[index] or makeHeader(index, group)
                         headers[index] = header
-                        header:ClearAllPoints()
-                        header:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y)
-                        header:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -y)
-                        header.arrow:SetText(panelState.open[index] and "−" or "+")
+                        header:SetHeight(compact and 25 or 31)
+                        setHeaderExpanded(header, panelState.open[index])
                         header.count:SetText(tostring(#entriesInGroup))
                         header:Show()
-                        y = y + 34
-                        if panelState.open[index] then
-                            for _, entry in ipairs(entriesInGroup) do
-                                rowIndex = rowIndex + 1
-                                local row = rows[rowIndex] or makeRow()
-                                rows[rowIndex] = row
-                                row:ClearAllPoints()
-                                row:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y)
-                                row:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -y)
-                                populateRow(row, entry, group, index)
-                                y = y + 49
-                            end
+                        header.reveal = panelState.open[index] and #entriesInGroup * rowStride or 0
+                        for rowIndex, entry in ipairs(entriesInGroup) do
+                            local row = header.rows[rowIndex] or makeRow(header.clip)
+                            header.rows[rowIndex] = row
+                            local y = -(rowIndex - 1) * rowStride
+                            row:ClearAllPoints()
+                            row:SetPoint("TOPLEFT", header.clip, "TOPLEFT", 0, y)
+                            row:SetPoint("TOPRIGHT", header.clip, "TOPRIGHT", 0, y)
+                            populateRow(row, entry, group, index)
                         end
-                        y = y + 8
+                        for rowIndex = #entriesInGroup + 1, #header.rows do header.rows[rowIndex]:Hide() end
                     elseif headers[index] then
                         headers[index]:Hide()
+                        headers[index].clip:Hide()
                     end
                 end
-                for index = rowIndex + 1, #rows do rows[index]:Hide() end
-                body:SetHeight(math.max(36, y))
-                if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
-                scroll:SetVerticalScroll(math.min(targetScroll, math.max(0, body:GetHeight() - scroll:GetHeight())))
+                local scrollLimit = reflow()
+                scroll:SetVerticalScroll(resetScroll and 0 or math.min(scroll:GetVerticalScroll(), scrollLimit))
+            end
+
+            animateSections = function(jumpIndex)
+                local startScroll = scroll:GetVerticalScroll()
+                local elapsed = 0
+                for index, header in pairs(headers) do
+                    if header:IsShown() then
+                        header.from = header.reveal
+                        header.target = panelState.open[index] and #grouped[index] * rowStride or 0
+                        setHeaderExpanded(header, panelState.open[index])
+                    end
+                end
+                local function tick(_, dt)
+                    elapsed = elapsed + dt
+                    local progress = math.min(1, elapsed / 0.22)
+                    local easing = progress * progress * (3 - 2 * progress)
+                    for _, header in pairs(headers) do
+                        if header:IsShown() then
+                            header.reveal = header.from + (header.target - header.from) * easing
+                        end
+                    end
+                    local limit = reflow()
+                    local target = math.min(jumpIndex and headers[jumpIndex].offset or scroll:GetVerticalScroll(), limit)
+                    scroll:SetVerticalScroll(jumpIndex and math.min(limit, startScroll + (target - startScroll) * easing) or target)
+                    if progress == 1 then window:SetScript("OnUpdate", nil) end
+                end
+                local _, firstHeader = next(headers)
+                if firstHeader and firstHeader.clip.SetClipsChildren then
+                    window:SetScript("OnUpdate", tick)
+                else
+                    tick(window, 0.22)
+                end
             end
 
             for index, card in ipairs(cards) do
                 card.frame:SetScript("OnClick", function()
                     panelState.open[index] = true
-                    renderRows(index)
+                    animateSections(index)
                 end)
             end
 
@@ -12073,16 +12210,11 @@ function ns.createSettingsPanel()
                     panelState = { id = sessionID, open = {} }
                     sessionPanels[selectedSession] = panelState
                 end
-                if #entries > 0 and not next(panelState.open) then
-                    for index, category in ipairs(grouped) do
-                        if #category > 0 then panelState.open[index] = true; break end
-                    end
-                end
                 expandAll:SetEnabled(#entries > 0)
                 collapseAll:SetEnabled(#entries > 0)
                 empty:SetText(L(session and "No learning activity yet." or "No previous learning data."))
                 empty:SetShown(#entries == 0)
-                renderRows(nil, resetScroll)
+                syncSections(resetScroll)
             end
             for index, button in ipairs(tabs) do
                 button:SetScript("OnClick", function()
@@ -12096,16 +12228,37 @@ function ns.createSettingsPanel()
                 updateOverview()
             end)
             refresh:SetScript("OnClick", function() updateOverview(false) end)
+            density:SetScript("OnClick", function()
+                compact = not compact
+                preferences.compact = compact
+                placeControls()
+                syncSections(false)
+            end)
+            window:SetScript("OnSizeChanged", function()
+                if not panelState then return end
+                placeControls()
+                syncSections(false)
+            end)
             window:SetScript("OnShow", function()
-                window:SetSize(math.min(740, UIParent:GetWidth() - 32), math.min(540, UIParent:GetHeight() - 32))
-                body:SetWidth(window:GetWidth() - 50)
-                local tabWidth = math.floor((window:GetWidth() - 40) / 2)
-                for index, button in ipairs(tabs) do
-                    button:ClearAllPoints()
-                    button:SetPoint("TOPLEFT", window, "TOPLEFT", 16 + (index - 1) * (tabWidth + 8), -88)
-                    button:SetWidth(tabWidth)
+                local scale = window:GetEffectiveScale() / UIParent:GetEffectiveScale()
+                local maxWidth = (UIParent:GetWidth() - 24) / scale
+                local maxHeight = (UIParent:GetHeight() - 24) / scale
+                local minWidth, minHeight = math.min(430, maxWidth), math.min(330, maxHeight)
+                if window.SetResizeBounds then
+                    window:SetResizeBounds(minWidth, minHeight, maxWidth, maxHeight)
+                elseif window.SetMinResize and window.SetMaxResize then
+                    window:SetMinResize(minWidth, minHeight)
+                    window:SetMaxResize(maxWidth, maxHeight)
                 end
+                window:SetSize(math.max(minWidth, math.min(tonumber(preferences.width) or 740, maxWidth)),
+                    math.max(minHeight, math.min(tonumber(preferences.height) or 540, maxHeight)))
+                placeControls()
                 updateOverview(true)
+            end)
+            window:SetScript("OnHide", function()
+                window:SetScript("OnUpdate", nil)
+                finishResize()
+                window:StopMovingOrSizing()
             end)
             return window
         end
