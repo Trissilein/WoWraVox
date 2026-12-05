@@ -4342,11 +4342,15 @@ function ns.cooldownDuration(rule)
         key = itemID and -itemID
     end
     if not key then return nil, true end
+    if rule.spellID then
+        local fallback = ns.SkillTracking.GetCastCooldown(rule, rule.spellID)
+        if fallback then return fallback, true end
+    end
     return ns.MarkerTimers.DurationFor(rule, key, nil, ns.learnedCooldowns())
 end
 
 -- A cooldown of `key` (spell ID / item ID) runs from `start` for `duration`; start nil = it ended or was reset.
-function ns.cooldownCycle(rule, key, start, duration)
+function ns.cooldownCycle(rule, key, start, duration, isEstimate)
     local timers = ns.cooldownTimers
     if not (timers and rule and rule.id and key) then return end
     if not start or #ns.Markers.Intermediate(rule) == 0 then
@@ -4354,12 +4358,12 @@ function ns.cooldownCycle(rule, key, start, duration)
         return
     end
     rulesByID[tostring(rule.id)] = rule
-    if ns._Aura.isPublicTime(duration) and duration > 0 then
+    if not isEstimate and ns._Aura.isPublicTime(duration) and duration > 0 then
         ns.MarkerTimers.Learn(ns.learnedCooldowns(), ns.cooldownKey(rule, key), duration)
     end
     local length, estimated = ns.MarkerTimers.DurationFor(rule, ns.cooldownKey(rule, key), duration, ns.learnedCooldowns())
     timers:Update(rule.id, key, {
-        active = true, start = start, duration = length, estimated = estimated,
+        active = true, start = start, duration = length, estimated = isEstimate == true or estimated,
         -- A cooldown found already running (login, reload) skips nodes that are in the past.
         baseline = GetTime() - start > 1, markers = rule.markers, signature = ns.markerSignature(rule, rule.markers),
     })
@@ -4535,8 +4539,8 @@ local function scanSkillRules(event)
     if profiling then ns.Prof.add("scanSkillRules", ns.Prof.clock() - started) end
 end
 
-ns.SkillTracking.cycle = function(rule, start, duration)
-    ns.cooldownCycle(rule, rule.spellID, start, duration)
+ns.SkillTracking.cycle = function(rule, start, duration, estimated)
+    ns.cooldownCycle(rule, rule.spellID, start, duration, estimated)
 end
 ns.SkillTracking.Configure(
     function(rule) return ns.Profiles and ns.Profiles.RuleMatchesCurrentSpecialization(rule) end,

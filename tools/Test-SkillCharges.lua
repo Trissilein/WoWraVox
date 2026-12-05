@@ -355,7 +355,6 @@ reset()
 cycles = {}
 tracking.cycle = function(rule, startTime, duration) cycles[#cycles + 1] = {start = startTime, duration = duration} end
 local shield = makeRule("holy-shield", 20925, "cooldown")
-ns.foreverCastCooldowns = { [20925] = 10 }
 cooldownData[20925] = "SECRET"
 now = 100
 tracking.OnCast(20925, "holy-shield-cast", {shield})
@@ -373,3 +372,73 @@ check("Holy Shield says Ready once on confirmed native completion",
     #notices == 2 and notices[2].cause == "offCooldown" and cycles[#cycles].start == nil)
 scan({shield}, "SPELL_UPDATE_COOLDOWN")
 check("a second cooldown event does not repeat the Holy Shield alert", #notices == 2)
+
+do
+    local timers = {}
+    local function advance(target)
+        while true do
+            table.sort(timers, function(a, b) return a.at < b.at end)
+            if not timers[1] or timers[1].at > target then break end
+            local timer = table.remove(timers, 1)
+            now = timer.at
+            timer.callback()
+        end
+        now = target
+    end
+    C_Timer.After = function(delay, callback) timers[#timers + 1] = { at = now + delay, callback = callback } end
+
+    local function beginConsecration()
+        reset()
+        timers, cycles = {}, {}
+        tracking.cycle = function(_, startTime, duration, estimated)
+            cycles[#cycles + 1] = { start = startTime, duration = duration, estimated = estimated }
+        end
+        ns.SpellRanks = { SameFamily = function(base, cast) return base == 20116 and cast == 20923 end }
+        local rule = makeRule("consecration", 20116, "cooldown")
+        rule.allRanks = true
+        -- Native duration objects cannot drive a callback in this case.
+        local durationAPI = C_Spell.GetSpellCooldownDuration
+        C_Spell.GetSpellCooldownDuration = nil
+        cooldownData[20923] = "SECRET"
+        now = 100
+        local previousDB = WoWraVoxDB
+        WoWraVoxDB = { skills = { rule } }
+        tracking.HandleEvent("UNIT_SPELLCAST_SUCCEEDED", "party1", "other-cast", 20923)
+        WoWraVoxDB = previousDB
+        tracking.OnCast(20923, "rank-4", { rule })
+        tracking.OnCast(20923, "rank-4", { rule })
+        return rule, durationAPI
+    end
+
+    local rule, durationAPI = beginConsecration()
+    check("Consecration rank 4 anchors the configured rank-2 rule once at eight seconds",
+        #cycles == 1 and cycles[1].start == 100 and cycles[1].duration == 8 and cycles[1].estimated
+        and #notices == 1 and not finishRecharge(rule))
+    advance(107.99)
+    check("estimated cooldown never says Ready early", #notices == 1)
+    advance(108.01)
+    check("timer announces Ready without readable data or a native watcher",
+        #notices == 2 and notices[2].cause == "offCooldown" and notices[2].event == "COOLDOWN_ESTIMATE")
+    cooldownData[20923] = nil
+    scan({ rule }, "SPELL_UPDATE_COOLDOWN")
+    check("readable data after the estimate does not repeat Ready", #notices == 2)
+
+    rule = beginConsecration()
+    cooldownData[20923] = { startTime = 100, duration = 10, isEnabled = true, isOnGCD = false }
+    advance(100.2)
+    scan({ rule }, "SPELL_UPDATE_COOLDOWN")
+    check("readable cooldown corrects the timeline without a second Start",
+        #notices == 1 and cycles[#cycles].duration == 10 and not cycles[#cycles].estimated)
+    cooldownData[20923] = "SECRET"
+    advance(109.99)
+    check("old estimated deadline cannot override the readable correction", #notices == 1)
+    advance(110.01)
+    check("corrected timer still covers data becoming hidden again", #notices == 2 and notices[2].cause == "offCooldown")
+
+    rule = beginConsecration()
+    rule.enabled = false
+    advance(109)
+    check("disabling a rule cancels its pending estimated Ready", #notices == 1)
+
+    C_Spell.GetSpellCooldownDuration = durationAPI
+end
