@@ -27,7 +27,7 @@ local api = {
     cancel = function(t) t.cancelled = true end,
     emit = function(rule, spellID, key, info)
         emits[#emits + 1] = { rule = rule, spellID = spellID, key = key, t = clock, how = info.how, runID = info.runID,
-            event = info.event }
+            event = info.event, source = info.durationSource, duration = info.duration, startedAt = info.startedAt }
     end,
     trace = function(entry) traces[#traces + 1] = entry end,
     allowEstimates = function() return estimates end,
@@ -249,11 +249,13 @@ check("quality: a later setAt of the same instance does not move the end", mgr:G
 
 -- S6 cast only: estimate at cast + learned duration, only when allowed and no other source exists.
 reset(100)
-ev(SEALS, "CAST", "cast", A, { duration = 30 })
+ev(SEALS, "CAST", "cast", A, { duration = 30, durationSource = "adaptive" })
 advance(129.9)
 check("S6 estimate: nothing before the estimated end", count() == 0)
 advance(130)
 check("S6 estimate on: one estimated end", count() == 1 and ends()[1].how == "estimated" and ends()[1].t == 130)
+check("S6 estimate reports the timing source and cast window", ends()[1].source == "adaptive"
+    and ends()[1].duration == 30 and ends()[1].startedAt == 100)
 reset(100)
 estimates = false
 ev(SEALS, "CAST", "cast", A, { duration = 30 })

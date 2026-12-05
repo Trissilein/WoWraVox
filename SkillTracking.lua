@@ -276,7 +276,7 @@ local function finishCooldown(rule, event, state, cooldown, charges, superseded)
     local owned = state.ownedCooldownStart ~= nil
     state.ownedCooldownStart, state.castAt, state.cooldownHeldByCast = nil, nil, nil
     state.cooldownActive, state.cooldownEnd = false, nil
-    state.castEstimate, state.canEstimateReady = nil, nil
+    state.castEstimate, state.canEstimateReady, state.fallbackPrediction = nil, nil, nil
     invalidateReadyTimer(state)
     cycle(rule, nil)
     if owned and not state.chargeTracking then clearDurationWatch(rule, state) end
@@ -539,14 +539,26 @@ local function processCooldownSnapshot(rule, event, state, cooldown, cooldownOK,
             if state.ownedCooldownStart then finishCooldown(rule, event, state, cooldown, charges, true) end
             return
         end
+        local prediction = state.fallbackPrediction
+        if prediction then
+            if prediction.revision == ns.SpellTiming.revision
+                and prediction.learningRevision == ns.SpellTiming.learningRevision
+                and math.abs(cooldown.startTime - prediction.castAt) <= 0.5 then
+                ns.SpellTiming.CompareFallbackPrediction(prediction.spellID, "cooldown", prediction.duration,
+                    cooldown.duration)
+            end
+            state.fallbackPrediction = nil
+        end
         state.ownedCooldownStart, state.cooldownHeldByCast = cooldown.startTime, nil
     elseif state.cooldownHeldByCast then
         state.cooldownHeldByCast, state.castAt = nil, nil
     end
     local spellID = state.castSpellID or rule.spellID
     if active and ns.SpellTiming.UsesCharges(spellID) == false then
-        ns.SpellTiming.ObserveCooldown(spellID, cooldown.startTime, cooldown.duration, cooldown.variableRate)
-        if cooldown.variableRate then state.canEstimateReady = nil end
+        local variable = ns.SpellTiming.ObserveCooldown(spellID, cooldown.startTime, cooldown.duration, cooldown.variableRate)
+        if cooldown.variableRate or variable then
+            state.canEstimateReady, state.fallbackPrediction = nil, nil
+        end
     end
     if not active and estimatedCooldownPending(state, now) then
         addDebug(rule, event, "inactive-before-estimated-end", cooldown, charges)
@@ -724,6 +736,19 @@ function tracking.OnCast(spellID, castGUID, rules)
                         state.cooldownActive, state.initialized, state.notified = true, true, false
                         state.cooldownEnd, state.castEstimate = now + castDuration, now
                         state.ownedCooldownStart, state.cooldownHeldByCast = now, nil
+                        if durationSource == "observed" then
+                            local cycleID = table.concat({ tostring(rule.id or rule.spellID), tostring(spellID),
+                                tostring(castGUID or string.format("%.3f", now)) }, ":")
+                            if ns.SpellTiming.RecordFallbackUse(cycleID, spellID, "cooldown", durationSource, castDuration) then
+                                state.fallbackPrediction = { spellID = spellID, duration = castDuration, castAt = now,
+                                    revision = ns.SpellTiming.revision,
+                                    learningRevision = ns.SpellTiming.learningRevision }
+                            else
+                                state.fallbackPrediction = nil
+                            end
+                        else
+                            state.fallbackPrediction = nil
+                        end
                         cycle(rule, now, castDuration, true)
                         scheduleReady(rule, state)
                         addDebug(rule, "UNIT_SPELLCAST_SUCCEEDED", "cast-estimate:" .. durationSource, cooldown, charges)

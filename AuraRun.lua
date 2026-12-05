@@ -126,7 +126,8 @@ function AuraRun.Create(api)
             end
             run.expected, run.quality = target, 4
             run.firstEndAt = api.now()
-            mgr.finish(run, "estimated", payload.spellID, { spellID = payload.spellID, event = "ESTIMATE" }, "CAST")
+            mgr.finish(run, "estimated", payload.spellID, { spellID = payload.spellID, event = "ESTIMATE",
+                duration = payload.duration, durationSource = payload.durationSource, setAt = payload.setAt }, "CAST")
         end)
     end
 
@@ -159,7 +160,8 @@ function AuraRun.Create(api)
         run.emitted.expire = true
         trace(run, run.rule, payload, source, "expire", "emit")
         api.emit(run.rule, spellID, "expire", { how = how, estimated = how == "estimated",
-            event = payload.event or source, runID = run.id })
+            event = payload.event or source, runID = run.id, duration = payload.duration,
+            durationSource = payload.durationSource, startedAt = payload.setAt })
         return "emit"
     end
 

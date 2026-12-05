@@ -650,9 +650,93 @@ do
     check("a changed build cannot use a previous cooldown sample", not timing.Cooldown({}, 4011))
     character = "Player-2"
     talentBuild = "loadout-one"
+    timing.WorldEntered("none", function() return true end, function() end, true, false)
     timing.RefreshContext()
     check("another character does not inherit measurements", not timing.Cooldown({}, 4011))
 
+    local oldMarkerTimers, oldFixed = ns.MarkerTimers, ns.fixedSpellTimings
+    ns.MarkerTimers = { DurationFor = function(_, spellID, _, learned)
+        local duration = learned and learned[spellID]
+        return duration and duration > 0 and duration or nil, true
+    end }
+    ns.fixedSpellTimings = nil
+    WoWraVoxProfilesDB.auraDurations = { [4012] = 18, [4013] = 29 }
+    now = 650
+    timing.SetLearningMode("off")
+    local priorOffStats = timing.GetSessionStats()
+    local priorOffNew = priorOffStats and priorOffStats.counts.new or 0
+    local offState = timing.ObserveAuraDuration(4012, 10, 660, 7001, "player")
+    local offCurrent = timing.GetSessionStats()
+    check("aura opt-out preserves legacy duration and writes no adaptive sample",
+        offState == false and WoWraVoxProfilesDB.auraDurations[4012] == 18
+            and select(1, timing.AuraDurationStatus(4012)) == nil
+            and timing.Effect({}, 4012, nil, WoWraVoxProfilesDB.auraDurations) == 18
+            and (not offCurrent or (offCurrent.counts.new or 0) == priorOffNew))
+
+    timing.SetLearningMode("on")
+    timing.WorldEntered("none", function() return true end, function() end, true, false)
+    local priorAuraStats = timing.GetSessionStats()
+    local priorAuraNew = priorAuraStats.counts.new
+    local firstAura = timing.ObserveAuraDuration(4012, 10, 660, 7001, "player")
+    local _, _, pendingAura = timing.AuraDurationStatus(4012)
+    local pendingEffect = timing.Effect({}, 4012, nil, WoWraVoxProfilesDB.auraDurations)
+    timing.ObserveAuraDuration(4012, 10, 662, 7001, "player")
+    local sameApplication = timing.AuraDurationStatus(4012)
+    check("one distinct aura application stays pending and cannot reuse legacy cache",
+        firstAura == "pending" and pendingAura and pendingEffect == nil and sameApplication == nil
+            and select(3, timing.AuraDurationStatus(4012)) == true)
+    timing.WorldEntered("none", function() return true end, function() end, false, true)
+    local afterReload = timing.ObserveAuraDuration(4012, 10, 660, 7001, "player")
+    local remappedInstance = timing.ObserveAuraDuration(4012, 10, 660, 7003, "player")
+    check("same active aura after UI reload does not confirm second sample", afterReload == false and remappedInstance == false
+        and select(1, timing.AuraDurationStatus(4012)) == nil)
+    now = 670
+    local secondAura = timing.ObserveAuraDuration(4012, 10, 680, 7002, "player")
+    local learnedAura, auraConflict, auraPending = timing.AuraDurationStatus(4012)
+    check("second distinct consistent own aura confirms context timing", secondAura == "confirmed"
+        and learnedAura == 10 and not auraConflict and not auraPending
+        and timing.Effect({}, 4012, nil, WoWraVoxProfilesDB.auraDurations) == 10)
+
+    now = 690
+    timing.ObserveAuraDuration(4013, 12, 702, 7101, "player")
+    local wrongSource = timing.ObserveAuraDuration(4013, 12, 702, 7102, "party1")
+    local unknownSource = timing.ObserveAuraDuration(4013, 12, 702, 7102, "SECRET")
+    local different = timing.ObserveAuraDuration(4013, 15, 705, 7102, "player")
+    local conflictEffect = timing.Effect({}, 4013, nil, WoWraVoxProfilesDB.auraDurations)
+    local aliasEffect = timing.Effect({}, 4014, nil, WoWraVoxProfilesDB.auraDurations, 4013)
+    local _, blockedAura = timing.AuraDurationStatus(4013)
+    check("wrong sources are ignored and contradictory aura timing blocks learned aliases",
+        wrongSource == false and unknownSource == false and different == "variable" and blockedAura
+            and conflictEffect == nil and aliasEffect == nil)
+
+    local beforeMetrics = timing.GetSessionStats()
+    local beforeUses = beforeMetrics.counts.fallbackUses
+    timing.RecordFallbackUse("aura-cycle", 4012, "aura", "adaptive", 10)
+    timing.RecordFallbackUse("aura-cycle", 4012, "aura", "adaptive", 10)
+    timing.RecordFallbackUse("aura-cycle-2", 4012, "aura", "adaptive", 10)
+    timing.CompareFallbackPrediction(4012, "cooldown", 15, 15)
+    timing.CompareFallbackPrediction(4012, "cooldown", 15, 16)
+    local metrics = timing.GetSessionStats()
+    check("learning metrics count transitions, distinct fallback cycles, and cooldown readback",
+        metrics.counts.confirmed == 1 and metrics.counts.variable == 1 and metrics.counts.new == 2
+            and metrics.counts.fallbackUses == beforeUses + 2 and metrics.counts.verified == 1
+            and metrics.counts.corrected == 1)
+    local priorSessionID = metrics.id
+    local priorFallbackCount = metrics.counts.fallbackUses
+    timing.WorldEntered("none", function() return true end, function() end, false, true)
+    local reloadedStats = timing.GetSessionStats()
+    check("a same-character UI reload preserves its current learning report",
+        reloadedStats.id == priorSessionID and reloadedStats.counts.fallbackUses == priorFallbackCount)
+    timing.WorldEntered("none", function() return true end, function() end, true, false)
+    local loginStats, lastLoginStats = timing.GetSessionStats()
+    check("a new game login rotates the previous report",
+        loginStats.id ~= priorSessionID and loginStats.counts.fallbackUses == 0
+            and lastLoginStats and lastLoginStats.id == priorSessionID
+            and lastLoginStats.counts.new == priorAuraNew + 2
+            and lastLoginStats.counts.fallbackUses == priorFallbackCount)
+    ns.MarkerTimers, ns.fixedSpellTimings = oldMarkerTimers, oldFixed
+
+    now = 620
     local reloads, safe = 0, false
     local function canReload() return safe end
     local function reload() reloads = reloads + 1 end

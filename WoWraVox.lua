@@ -3124,6 +3124,12 @@ function ns.ruleHasMarkerOutput(rule)
     return false
 end
 
+function ns._Aura.recordTimingUse(rule, spellID, startedAt, source, duration)
+    if (source ~= "adaptive" and source ~= "legacy") or not ns.SpellTiming.IsLearning() then return end
+    local cycleID = string.format("aura:%s:%s:%.2f", tostring(rule.id), tostring(ns.TrackID(rule, spellID)), startedAt)
+    ns.SpellTiming.RecordFallbackUse(cycleID, spellID, "aura", source, duration)
+end
+
 local function sayAura(spellID, eventKind, sourceEvent, castGUID, targetRule)
     for _, rule in ipairs(WoWraVoxDB.auras) do
         if (not targetRule or targetRule == rule) and rule.enabled
@@ -3203,7 +3209,10 @@ local markerTimers = ns.MarkerTimers and ns.MarkerTimers.Create(ns.markerTimerAp
 ns.markerTimers = markerTimers
 ns.auraRun = ns.AuraRun and ns.AuraRun.Create({
     now = ns.markerTimerApi.now, schedule = ns.markerTimerApi.schedule, cancel = ns.markerTimerApi.cancel,
-    emit = function(rule, spellID, key, info) sayAura(spellID, key, info.event, nil, rule) end,
+    emit = function(rule, spellID, key, info)
+        if info.estimated then ns._Aura.recordTimingUse(rule, spellID, info.startedAt, info.durationSource, info.duration) end
+        sayAura(spellID, key, info.event, nil, rule)
+    end,
     trace = ns._Aura.traceEnd,
     -- Last in the chain: an end guessed from cast + learned duration, only with estimated warnings switched on.
     allowEstimates = function()
@@ -3335,15 +3344,21 @@ function ns.updateMarkerTimers(rule, spellID, presence, expiration, readableDura
     local store = learnedDurations()
     if ns._Aura.isPublicTime(readableDuration) and readableDuration > 0 then
         if ns.SpellTiming.IsLearning() then
-            ns.SpellTiming.LearnEffect(seenID, readableDuration, store)
+            local _, blocked, pending = ns.SpellTiming.AuraDurationStatus(seenID, spellID)
+            if not (blocked or pending) then ns.SpellTiming.LearnEffect(seenID, readableDuration, store) end
         else
             ns.MarkerTimers.Learn(store, seenID, readableDuration)
         end
-        if spellID ~= seenID then ns.MarkerTimers.Learn(store, spellID, readableDuration) end
+        if spellID ~= seenID then
+            local _, blocked, pending = ns.SpellTiming.AuraDurationStatus(seenID, spellID)
+            if not (ns.SpellTiming.IsLearning() and (blocked or pending)) then
+                ns.MarkerTimers.Learn(store, spellID, readableDuration)
+            end
+        end
     end
-    local duration, estimated = ns.SpellTiming.Effect(rule, seenID, readableDuration, store)
+    local duration, estimated, durationSource = ns.SpellTiming.Effect(rule, seenID, readableDuration, store, spellID)
     if not duration and seenID ~= spellID then
-        duration, estimated = ns.SpellTiming.Effect(rule, spellID, nil, store)
+        duration, estimated, durationSource = ns.SpellTiming.Effect(rule, spellID, nil, store, seenID)
     end
     estimated = estimated or estimatedTiming == true
     local estimatesDisabled = estimated
@@ -3374,6 +3389,16 @@ function ns.updateMarkerTimers(rule, spellID, presence, expiration, readableDura
         active = true, start = start, duration = duration, expiration = expiration, estimated = estimated,
         markers = markers, baseline = isBaseline == true, signature = signature,
     })
+    if run and run.timers and (durationSource == "adaptive" or durationSource == "legacy") then
+        for _, marker in ipairs(markers) do
+            local exactEnd = ns._Aura.isPublicTime(expiration) and expiration > 0
+                and marker.anchor == "end" and marker.offset
+            if run.timers[marker.key] and not exactEnd then
+                ns._Aura.recordTimingUse(rule, seenID, start, durationSource, duration)
+                break
+            end
+        end
+    end
     if run ~= previous and ns.AuraSoundFallback then ns.AuraSoundFallback.Log("MARKER-PLAN", string.format(
         "rule=%s spell=%s source=%s timingSource=%s start=%.2f duration=%s estimated=%s baseline=%s",
         tostring(rule.id), tostring(spellID), tostring(seenID), tostring(timingSource), start, tostring(duration),
@@ -3382,7 +3407,37 @@ end
 end
 
 -- Marker timers (timeline nodes between 0 and 100 %) follow every seen aura of every matching rule.
+local function observeOwnedAuraDuration(spellID, aura)
+    if not (aura and ns.SpellTiming.IsLearning()) then return end
+    local sourceUnit, sourceOK = safeAuraField(aura, "sourceUnit")
+    if not sourceOK or sourceUnit ~= "player" then return sourceUnit end
+    local duration, durationOK = safeAuraField(aura, "duration")
+    local expiration, expirationOK = safeAuraField(aura, "expirationTime")
+    local instanceID, instanceOK = safeAuraField(aura, "auraInstanceID")
+    if durationOK and expirationOK and instanceOK then
+        ns.SpellTiming.ObserveAuraDuration(spellID, duration, expiration, instanceID, sourceUnit)
+    end
+    return sourceUnit, duration
+end
+ns._Aura.observeOwnedAuraDuration = observeOwnedAuraDuration
+
 local function updateAuraTrackerState(spellID, presence, aura, state, sourceEvent, isBaseline)
+    if aura then observeOwnedAuraDuration(spellID, aura) end
+    local rawDuration, rawDurationOK, permanent, rawExpiration
+    if aura then
+        local value
+        local durationEstimated, durationEstimateOK = safeAuraField(aura, "durationEstimated")
+        value, rawDurationOK = safeAuraField(aura, "duration")
+        if rawDurationOK and durationEstimateOK and durationEstimated ~= true
+            and ns._Aura.isPublicTime(value) and value > 0 then rawDuration = value end
+        permanent = rawDurationOK and durationEstimateOK and durationEstimated ~= true
+            and ns._Aura.isPublicTime(value) and value == 0
+        local expirationEstimated, expirationEstimateOK = safeAuraField(aura, "expirationEstimated")
+        local expirationOK
+        rawExpiration, expirationOK = safeAuraField(aura, "expirationTime")
+        if not (expirationOK and expirationEstimateOK and expirationEstimated ~= true
+            and ns._Aura.isPublicTime(rawExpiration) and rawExpiration > 0) then rawExpiration = nil end
+    end
     for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
         local matches = false
         if rule.id and rule.enabled and ns.Profiles.RuleMatchesCurrentSpecialization(rule) then
@@ -3391,18 +3446,13 @@ local function updateAuraTrackerState(spellID, presence, aura, state, sourceEven
             end
         end
         if matches then
-            local duration, permanent, expiration
-            if aura then
-                local value, durationOK = safeAuraField(aura, "duration")
-                if durationOK and ns._Aura.isPublicTime(value) and value > 0 then duration = value end
-                permanent = durationOK and ns._Aura.isPublicTime(value) and value == 0
-                local auraExpiration, expirationOK = safeAuraField(aura, "expirationTime")
-                if expirationOK and ns._Aura.isPublicTime(auraExpiration) and auraExpiration > 0 then expiration = auraExpiration end
-            end
-            if not duration and state and ns._Aura.isPublicTime(state.auraDuration) and state.auraDuration > 0 then
+            local duration, expiration = rawDuration, rawExpiration
+            if not duration and state and (not state.timingEstimated or state.timingRestored)
+                and ns._Aura.isPublicTime(state.auraDuration) and state.auraDuration > 0 then
                 duration = state.auraDuration
             end
-            if state and ns._Aura.isPublicTime(state.expirationTime) and state.expirationTime > 0 then
+            if state and (not state.timingEstimated or state.timingRestored)
+                and ns._Aura.isPublicTime(state.expirationTime) and state.expirationTime > 0 then
                 expiration = state.expirationTime
             end
             if state and duration then state.auraDuration = duration end
@@ -3917,12 +3967,12 @@ function ns._Aura.handleCast(unit, castGUID, castSpellID)
                             or (not castGUID and now - last.at < 0.1))) then
                             ns._Aura.lastTimelineCasts[rule] = { id = trackID, guid = castGUID, at = now }
                             local store = ns.learnedDurations()
-                            local duration = ns.SpellTiming.Effect(rule, auraID, nil, store)
+                            local duration, _, durationSource = ns.SpellTiming.Effect(rule, auraID, nil, store, trackID)
                             if not duration and auraID ~= trackID then
-                                duration = ns.SpellTiming.Effect(rule, trackID, nil, store)
+                                duration, _, durationSource = ns.SpellTiming.Effect(rule, trackID, nil, store, auraID)
                             end
                             ns._Aura.runEvent(auraID, "CAST", { kind = "cast", event = "UNIT_SPELLCAST_SUCCEEDED",
-                                duration = duration }, rule)
+                                duration = duration, durationSource = durationSource }, rule)
                             -- A successful self-buff cast replaces the previous timing, even if the aura is secret.
                             for seenID, state in pairs(activeAuras) do
                                 local matched
@@ -3938,6 +3988,7 @@ function ns._Aura.handleCast(unit, castGUID, castSpellID)
                                     state.expirationTime = 0
                                     state.timingEstimated = duration ~= nil or ns._Aura.isPublicTime(state.auraDuration)
                                         and state.auraDuration > 0
+                                    state.timingRestored = nil
                                     state.baselineUnknown = false
                                     ns._Aura.clearAuraTiming(seenID)
                                 elseif matched and rule.oneEffect then
@@ -4014,6 +4065,7 @@ processAura = function(spellID, isBaseline, sourceEvent)
             state.auraInstanceID = auraInstanceID
             state.expirationTime = expirationTime
             state.timingEstimated = false
+            state.timingRestored = nil
             if auraInstanceID then auraByInstanceID[auraInstanceID] = spellID end
         end
 
@@ -4135,7 +4187,8 @@ function ns._Aura.cdmSignal(spellIDs, active, info)
     local duration = ns._Aura.isPublicTime(info.duration) and info.duration > 0 and info.duration or nil
     local remaining = ns._Aura.isPublicTime(info.remaining) and info.remaining >= 0 and info.remaining or nil
     if not duration and state and ns._Aura.isPublicTime(state.auraDuration) and state.auraDuration > 0 then
-        duration = state.auraDuration
+        local _, conflict, pending = ns.SpellTiming.AuraDurationStatus(spellID)
+        if state.timingRestored or not (conflict or pending) then duration = state.auraDuration end
     end
     local saved, savedDuration
     if not state and WoWraVoxDB.settings and WoWraVoxDB.settings.estimatedAuraWarnings ~= false then
@@ -4156,6 +4209,7 @@ function ns._Aura.cdmSignal(spellIDs, active, info)
         state = {
             expirationTime = expiration or 0, auraDuration = duration,
             timingEstimated = expiration ~= nil and remaining == nil or (duration ~= nil and remaining == nil),
+            timingRestored = saved ~= nil or nil,
             cdmInstance = info.instanceID, cdmSources = sources,
             baselineUnknown = baseline and not expiration,
         }
@@ -4170,6 +4224,7 @@ function ns._Aura.cdmSignal(spellIDs, active, info)
         state.cdmInstance = info.instanceID or state.cdmInstance
         state.expirationTime = 0
         state.timingEstimated = duration ~= nil
+        state.timingRestored = nil
         state.baselineUnknown = false
         ns._Aura.cdmRestart(spellID)
         if ns.AuraSoundFallback then ns.AuraSoundFallback.Log("AURA-REFRESH", string.format(
@@ -4178,6 +4233,7 @@ function ns._Aura.cdmSignal(spellIDs, active, info)
     if remaining then
         state.expirationTime = GetTime() + remaining
         state.timingEstimated = false
+        state.timingRestored = nil
         state.baselineUnknown = false
     end
     if duration then state.auraDuration = duration end
@@ -4185,9 +4241,14 @@ function ns._Aura.cdmSignal(spellIDs, active, info)
     if state.baselineUnknown then
         auraTracker.updateState(spellID, "unknown", nil, state, "CDM_SIGNAL", true)
     else
-        local currentTiming = timing or (state.auraDuration and { duration = state.auraDuration })
+        local currentTiming = timing
+        local estimatedState = state.timingEstimated == true and not state.timingRestored
+        if not currentTiming and state.auraDuration then
+            currentTiming = { duration = state.auraDuration, durationEstimated = estimatedState }
+        end
         if currentTiming and state.expirationTime > 0 then
             currentTiming.expirationTime = state.expirationTime
+            currentTiming.expirationEstimated = estimatedState
         end
         auraTracker.updateState(spellID, "active", currentTiming, state, "CDM_SIGNAL", baseline)
     end
@@ -4253,11 +4314,13 @@ local function onUnitAuraUpdate(unit, updateInfo)
         ns.tryDebugReport("NoteAura", ok and isPublicNumber(spellID) and spellID or nil, "added, id hidden")
         if ok and isPublicNumber(spellID) then
             ns.ObserveSpell(spellID, "Your aura")
-            local source = safeAuraField(aura, "sourceUnit")
-            local learnedIDs = type(WoWraVoxProfilesDB) == "table" and WoWraVoxProfilesDB.learnedSpellIDs
-            if source == "player" and learnedIDs and learnedIDs[spellID] and ns.SpellTiming.IsLearning() then
-                local duration = safeAuraField(aura, "duration")
-                ns.SpellTiming.LearnEffect(spellID, duration, ns.learnedDurations())
+            if ns.SpellTiming.IsLearning() then
+                local source, duration = ns._Aura.observeOwnedAuraDuration(spellID, aura)
+                local learnedIDs = type(WoWraVoxProfilesDB) == "table" and WoWraVoxProfilesDB.learnedSpellIDs
+                local _, blocked, pending = ns.SpellTiming.AuraDurationStatus(spellID)
+                if source == "player" and learnedIDs and learnedIDs[spellID] and not (blocked or pending) then
+                    ns.SpellTiming.LearnEffect(spellID, duration, ns.learnedDurations())
+                end
             end
             if auraWatchBySpellID[spellID] then affected[spellID] = true end
         elseif not ok then
@@ -12350,6 +12413,7 @@ function ns.onEvent(self, event, ...)
         scanSkillRules()
         load.total = clock() - loadStart
     elseif event == "PLAYER_ENTERING_WORLD" then
+        local isInitialLogin, isReloadingUI = ...
         local instance = IsInInstance and select(2, IsInInstance())
         ns.SpellTiming.WorldEntered(instance, function()
             if InCombatLockdown and InCombatLockdown() then return false end
@@ -12363,7 +12427,7 @@ function ns.onEvent(self, event, ...)
             if not GetUnitSpeed then return true end
             local speed = GetUnitSpeed("player")
             return ns._Aura.isPublicTime(speed) and speed == 0
-        end, ns.reloadUI)
+        end, ns.reloadUI, isInitialLogin, isReloadingUI)
         ns.SpellTiming.RefreshContext()
         ns.MaybeAskAboutSpellLearning()
         local load = ns.Prof.load
