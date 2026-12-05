@@ -661,14 +661,32 @@ function ns.copyScreenAnchor(anchor)
     }
 end
 
-function ns.copyScreenColor(color)
-    color = type(color) == "table" and color or ns.DEFAULT_SCREEN_COLOR
+function ns.copyScreenColor(color, fallback)
+    fallback = fallback or ns.DEFAULT_SCREEN_COLOR
+    color = type(color) == "table" and color or fallback
     return {
-        r = math.max(0, math.min(1, tonumber(color.r) or ns.DEFAULT_SCREEN_COLOR.r)),
-        g = math.max(0, math.min(1, tonumber(color.g) or ns.DEFAULT_SCREEN_COLOR.g)),
-        b = math.max(0, math.min(1, tonumber(color.b) or ns.DEFAULT_SCREEN_COLOR.b)),
-        a = math.max(0, math.min(1, tonumber(color.a) or ns.DEFAULT_SCREEN_COLOR.a)),
+        r = math.max(0, math.min(1, tonumber(color.r) or fallback.r)),
+        g = math.max(0, math.min(1, tonumber(color.g) or fallback.g)),
+        b = math.max(0, math.min(1, tonumber(color.b) or fallback.b)),
+        a = math.max(0, math.min(1, tonumber(color.a) or fallback.a)),
     }
+end
+
+ns.screenGlowControls = {
+    { key = "width", label = "Glow width", min = 0, max = 96, default = 38, unit = " px" },
+    { key = "height", label = "Glow height", min = 0, max = 72, default = 28, unit = " px" },
+    { key = "brightness", label = "Glow brightness", min = 10, max = 100, default = 86, unit = "%" },
+}
+
+function ns.normalizeScreenGlow(raw)
+    raw = type(raw) == "table" and raw or {}
+    local glow = { color = ns.copyScreenColor(raw.color, { r = 1, g = 0.57, b = 0.19, a = 1 }) }
+    for _, control in ipairs(ns.screenGlowControls) do
+        local value = tonumber(raw[control.key])
+        if not value or value ~= value then value = control.default end
+        glow[control.key] = math.max(control.min, math.min(control.max, math.floor(value + 0.5)))
+    end
+    return glow
 end
 
 ns._ScreenIcon = ns._ScreenIcon or {}
@@ -693,7 +711,8 @@ function ns.newScreenProfile(enabled, text)
         font = SCREEN_FONT_CHOICES[1].key,
         size = 32,
         style = "SOFT_SHADOW",
-        animation = "pop",
+        animation = "popGlow",
+        glow = ns.normalizeScreenGlow(),
         color = ns.copyScreenColor(),
         anchor = ns.copyScreenAnchor(),
     }
@@ -830,8 +849,8 @@ function ns.getScreenSizeValue(value)
 end
 
 ns.screenAnimationChoices = {
+    { key = "popGlow", label = "Pop & Glow", duration = 0.18, displayTime = 4 },
     { key = "pop", label = "Pop", duration = 0.18 },
-    { key = "popGlow", label = "Pop + pulsing glow", duration = 0.18, displayTime = 4 },
     { key = "rise", label = "Rise in", duration = 0.20 },
     { key = "fade", label = "Fade in", duration = 0.18 },
     { key = "none", label = "No animation" },
@@ -857,7 +876,10 @@ function ns.normalizeScreenProfile(raw, fallbackEnabled, fallbackText, settings)
     profile.font = ns.getScreenFontChoiceByKey(profile.font or settings.screenFont).key
     profile.size = ns.getScreenSizeValue(profile.size or settings.screenSize)
     profile.style = ns.getScreenStyleChoice(profile.style).key
+    -- Older profiles used Pop as the default. The glow settings mark profiles migrated to the new default.
+    if type(profile.glow) ~= "table" and profile.animation == "pop" then profile.animation = "popGlow" end
     profile.animation = ns.getScreenAnimationChoice(profile.animation).key
+    profile.glow = ns.normalizeScreenGlow(profile.glow)
     profile.color = ns.copyScreenColor(profile.color)
     profile.anchor = ns.copyScreenAnchor(profile.anchor or settings.screenAnchor)
     return profile
@@ -2080,6 +2102,8 @@ function ns.getRuleScreenProfile(rule, eventKey)
         profile.text = type(fallbackText) == "string" and fallbackText or ""
         profiles[eventKey] = profile
         rule.screenProfiles = profiles
+    elseif type(profile.glow) ~= "table" then
+        ns.normalizeScreenProfile(profile)
     end
     return profile
 end
@@ -2465,6 +2489,7 @@ function ns.getScreenFrame(rule, eventKey)
 end
 
 function ns.stopScreenEntrance(frame)
+    frame.glowSettings = nil
     if frame.entrance then
         local entrance = frame.entrance
         frame.entrance = nil
@@ -2480,27 +2505,30 @@ function ns.startScreenGlow(frame)
     if not frame.glowPulse then
         local glow = frame:CreateTexture(nil, "BACKGROUND")
         glow:SetTexture("Interface\\AddOns\\WoWraVox\\Assets\\ScreenAlertGlow.tga")
-        glow:SetPoint("TOPLEFT", frame, "TOPLEFT", -38, 28)
-        glow:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 38, -28)
-        glow:SetVertexColor(1, 0.57, 0.19)
         glow:SetBlendMode("ADD")
         local pulse = glow:CreateAnimationGroup()
         local alpha = pulse:CreateAnimation("Alpha")
-        alpha:SetFromAlpha(0.18)
-        alpha:SetToAlpha(0.86)
         alpha:SetDuration(0.48)
         alpha:SetSmoothing("IN_OUT")
         pulse:SetLooping("BOUNCE")
-        frame.alertGlow, frame.glowPulse = glow, pulse
+        frame.alertGlow, frame.glowPulse, frame.glowAlpha = glow, pulse, alpha
     end
-    frame.alertGlow:Show()
+    local settings = frame.glowSettings or ns.normalizeScreenGlow()
+    local glow = frame.alertGlow
+    glow:SetPoint("TOPLEFT", frame, "TOPLEFT", -settings.width, settings.height)
+    glow:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", settings.width, -settings.height)
+    glow:SetVertexColor(settings.color.r, settings.color.g, settings.color.b)
+    frame.glowAlpha:SetFromAlpha(settings.brightness * (0.18 / 86))
+    frame.glowAlpha:SetToAlpha(settings.brightness / 100)
+    glow:Show()
     frame.glowPulse:Play()
 end
 
-function ns.playScreenEntrance(frame, key)
+function ns.playScreenEntrance(frame, key, glowSettings)
     ns.stopScreenEntrance(frame)
     local choice = ns.getScreenAnimationChoice(key)
     if not choice.duration or not frame.CreateAnimationGroup then return end
+    if choice.key == "popGlow" then frame.glowSettings = glowSettings end
     frame.entrances = frame.entrances or {}
     local group = frame.entrances[choice.key]
     local reverse = choice.key == "rise"
@@ -2630,7 +2658,7 @@ function ns.showScreenText(rule, eventKey, message, force, spellID)
     ns.positionScreenFrame(frame, profile)
     frame:Show()
     if not (ns.screenAnchorUnlocked and ns.screenAnchorTarget == frame) then
-        ns.playScreenEntrance(frame, profile.animation)
+        ns.playScreenEntrance(frame, profile.animation, profile.glow)
     end
     C_Timer.After(ns.getScreenAnimationChoice(profile.animation).displayTime or 3, function()
         if frame.generation == generation then
@@ -5786,7 +5814,21 @@ local function layoutScreenRow(row, parent, y, cols)
     row.animationLabel:ClearAllPoints()
     row.animationLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", ns.Layout.ROW_X, animationY - 9)
     ns.Layout.placeDropdown(row.animation, parent, cols.col1, animationY, math.min(200, cols.right - cols.col1))
-    return -y + ((textEnabled or iconEnabled) and bottom + 34 or 24)
+    if not (textEnabled or iconEnabled) then return -y + 24 end
+    if row.animation.screenValue == "popGlow" then
+        local glowY = animationY - 38
+        local startX = ns.Layout.ROW_X + 6
+        local gap = math.min(156, math.floor((cols.right - startX) / #row.glowSliders))
+        for index, slider in ipairs(row.glowSliders) do
+            slider:ClearAllPoints()
+            slider:SetPoint("TOPLEFT", parent, "TOPLEFT", startX + (index - 1) * gap, glowY - 17)
+            slider:SetWidth(gap - 16)
+        end
+        row.glowColor:ClearAllPoints()
+        row.glowColor:SetPoint("TOPLEFT", parent, "TOPLEFT", startX + #row.glowSliders * gap, glowY - 15)
+        bottom = bottom + 46
+    end
+    return -y + bottom + 34
 end
 
 local function showScreenRow(row, shown)
@@ -5810,6 +5852,9 @@ local function showScreenRow(row, shown)
     row.anchor:SetShown(outputDetails)
     row.animation:SetShown(outputDetails)
     row.animationLabel:SetShown(outputDetails)
+    local glowDetails = outputDetails and row.animation.screenValue == "popGlow"
+    for _, slider in ipairs(row.glowSliders) do slider:SetShown(glowDetails) end
+    row.glowColor:SetShown(glowDetails)
 end
 
 local function layoutNotificationPanel(panel, y)
@@ -7168,25 +7213,28 @@ local function findRuleByID(ruleID)
     return nil
 end
 
-function ns.updateScreenColorSwatch(row, color)
-    if not (row and row.color and row.color.fill) then return end
-    color = ns.copyScreenColor(color)
-    row.color.fill:SetColorTexture(color.r, color.g, color.b, color.a)
+function ns.updateScreenColorSwatch(button, color)
+    button.fill:SetColorTexture(color.r, color.g, color.b, color.a)
 end
 
-function ns.openScreenColorPicker(row)
+function ns.openScreenColorPicker(row, isGlow)
     local rule = selectedRule()
     if not (rule and row and row.eventKey and ColorPickerFrame and ColorPickerFrame.SetupColorPickerAndShow) then return end
     saveDetails()
     local profile = ns.getRuleScreenProfile(rule, row.eventKey)
     if not profile then return end
-    local original = ns.copyScreenColor(profile.color)
-    local message = trim(row.text:GetText()) ~= ""
-        and ns.formatRuleNotificationMessage(rule, row.text:GetText(), ns.previewContext(rule)) or "WoWraVox"
+    local target = isGlow and profile.glow or profile
+    local button = isGlow and row.glowColor or row.color
+    local original = ns.copyScreenColor(target.color)
+    local message = ""
+    if profile.enabled then
+        message = trim(row.text:GetText()) ~= ""
+            and ns.formatRuleNotificationMessage(rule, row.text:GetText(), ns.previewContext(rule)) or "WoWraVox"
+    end
 
     local function applyColor(r, g, b)
-        profile.color = ns.copyScreenColor({ r = r, g = g, b = b, a = original.a })
-        ns.updateScreenColorSwatch(row, profile.color)
+        target.color = ns.copyScreenColor({ r = r, g = g, b = b, a = original.a })
+        ns.updateScreenColorSwatch(button, target.color)
         ns.applyScreenFrameStyle(row.frame, profile)
         ns.showScreenText(rule, row.eventKey, message, true)
     end
@@ -7254,7 +7302,14 @@ local function loadScreenRowProfile(row, rule)
     UIDropDownMenu_SetText(row.size, tostring(profile.size))
     UIDropDownMenu_SetSelectedValue(row.style, profile.style)
     UIDropDownMenu_SetText(row.style, L(ns.getScreenStyleChoice(profile.style).label))
-    ns.updateScreenColorSwatch(row, profile.color)
+    ns.updateScreenColorSwatch(row.color, profile.color)
+    ns.updateScreenColorSwatch(row.glowColor, profile.glow.color)
+    for index, control in ipairs(ns.screenGlowControls) do
+        local slider = row.glowSliders[index]
+        local value = profile.glow[control.key]
+        slider:SetValue(value)
+        slider.caption:SetText(L(control.label) .. "  " .. value .. control.unit)
+    end
     row.enabled:SetChecked(profile.enabled)
     row.iconEnabled:SetChecked(profile.iconEnabled)
     row.text:SetText(profile.text or "")
@@ -9110,16 +9165,39 @@ local function buildScreenRow(parent, labelText, y, eventKey)
     row.animation = createScreenChoiceDropdown(parent, 170, ns.screenAnimationChoices,
         function(choice) return choice.key end,
         function(choice) return L(choice.label) end,
-        saveDetails)
-    row.color = CreateFrame("Button", nil, parent, "BackdropTemplate")
-    row.color:SetSize(26, 26)
-    row.color:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-    row.color:SetBackdropColor(0.05, 0.05, 0.06, 1)
-    row.color:SetBackdropBorderColor(0.72, 0.55, 0.22, 1)
-    row.color.fill = row.color:CreateTexture(nil, "ARTWORK")
-    row.color.fill:SetPoint("TOPLEFT", row.color, "TOPLEFT", 3, -3)
-    row.color.fill:SetPoint("BOTTOMRIGHT", row.color, "BOTTOMRIGHT", -3, 3)
-    row.color:SetScript("OnClick", function() ns.openScreenColorPicker(row) end)
+        function()
+            saveDetails()
+            showScreenRow(row, true)
+            layoutSharedEditor(selectedCategory == "auras")
+        end)
+    row.glowSliders = {}
+    for index, control in ipairs(ns.screenGlowControls) do
+        local slider = makeVolumeSlider(parent, "TOPLEFT", parent, 0, 0, function(value)
+            local rule = selectedRule()
+            if not rule then return end
+            local profile = ns.getRuleScreenProfile(rule, row.eventKey)
+            profile.glow[control.key] = value
+            row.glowSliders[index].caption:SetText(L(control.label) .. "  " .. value .. control.unit)
+        end, control.min, control.max, 1)
+        slider.caption = createLabel(slider, control.label, "WoWraVoxFontNormalSmall")
+        slider.caption:SetPoint("BOTTOMLEFT", slider, "TOPLEFT", 0, 2)
+        row.glowSliders[index] = slider
+    end
+    for _, key in ipairs({ "color", "glowColor" }) do
+        local button = CreateFrame("Button", nil, parent, "BackdropTemplate")
+        button:SetSize(26, 26)
+        button:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        button:SetBackdropColor(0.05, 0.05, 0.06, 1)
+        button:SetBackdropBorderColor(0.72, 0.55, 0.22, 1)
+        button.fill = button:CreateTexture(nil, "ARTWORK")
+        button.fill:SetPoint("TOPLEFT", button, "TOPLEFT", 3, -3)
+        button.fill:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -3, 3)
+        button:SetScript("OnClick", function() ns.openScreenColorPicker(row, key == "glowColor") end)
+        ns.Skin.Register(button, "swatchFrame")
+        row[key] = button
+    end
+    local glowColorLabel = createLabel(row.glowColor, "Glow color", "WoWraVoxFontNormalSmall")
+    glowColorLabel:SetPoint("BOTTOMLEFT", row.glowColor, "TOPLEFT", 0, 0)
     row.anchor = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     row.anchor:SetSize(72, 24)
     row.anchor:SetText(L("Anchor"))
@@ -9134,7 +9212,6 @@ local function buildScreenRow(parent, labelText, y, eventKey)
             ns.setScreenAnchorUnlocked(frame, true)
         end
     end)
-    ns.Skin.Register(row.color, "swatchFrame")
     ns.Skin.Register(row.preview, "button")
     ns.Skin.Register(row.anchor, "button")
     ns.Skin.Register(row.iconButton, "button")

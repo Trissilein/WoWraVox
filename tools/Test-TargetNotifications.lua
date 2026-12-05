@@ -1444,9 +1444,12 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
         function object:SetBackdrop() end
         function object:SetBackdropColor() end
         function object:SetBackdropBorderColor() end
-        function object:SetPoint() end
+        function object:SetPoint(point, _, _, x, y)
+            self.points = self.points or {}
+            self.points[point] = { x, y }
+        end
         function object:SetTexture(value) self.texture = value end
-        function object:SetVertexColor() end
+        function object:SetVertexColor(r, g, b) self.vertexColor = { r, g, b } end
         function object:SetBlendMode() end
         function object:SetTexCoord() end
         function object:SetJustifyH() end
@@ -1525,8 +1528,9 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
     local oldHide = callbacks[1]
     local reboundFrame = ns.screenFrames[rebound] and ns.screenFrames[rebound].apply
     local pop = reboundFrame.entrance
-    check("old screen profiles play the default pop with native alpha and scale",
-        pop.playing and pop.animations.Alpha and pop.animations.Scale.SetScaleFromArgs[1] == 0.88)
+    check("old screen profiles default to Pop & Glow with native alpha and scale",
+        pop.playing and pop.scripts.OnFinished and delays[1] == 4
+        and pop.animations.Alpha and pop.animations.Scale.SetScaleFromArgs[1] == 0.88)
     ns.hideScreenFramesForRule(rebound)
     check("releasing an animating frame stops its entrance", not pop.playing and not reboundFrame.entrance)
     local current = { id = "current", screenProfiles = { apply = { enabled = true, text = "new", animation = "rise" } } }
@@ -1562,6 +1566,9 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
     check("unlocked anchor remains steady during preview", reusedFrame.shown and not reusedFrame.entrance)
     ns.screenAnchorUnlocked, ns.screenAnchorTarget = false, nil
     current.screenProfiles.apply.animation = "popGlow"
+    local glowSettings = ns.normalizeScreenGlow({ width = 64, height = 41, brightness = 50,
+        color = { r = 0.2, g = 0.4, b = 0.8 } })
+    current.screenProfiles.apply.glow = glowSettings
     ns.showScreenText(current, "apply", "pulse", true)
     local popGlow, glowHide = reusedFrame.entrance, callbacks[#callbacks]
     check("pop plus glow holds the prompt for four seconds and starts with the pop",
@@ -1569,12 +1576,22 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
     popGlow.scripts.OnFinished()
     check("the glow pulses separately after the entrance",
         reusedFrame.alertGlow.shown and reusedFrame.glowPulse.playing and reusedFrame.glowPulse.looping == "BOUNCE")
+    local glow = reusedFrame.alertGlow
+    check("preview applies per-event glow dimensions, brightness and tint",
+        glow.points.TOPLEFT[1] == -64 and glow.points.TOPLEFT[2] == 41
+        and glow.points.BOTTOMRIGHT[1] == 64 and glow.points.BOTTOMRIGHT[2] == -41
+        and glow.vertexColor[1] == 0.2 and glow.vertexColor[2] == 0.4 and glow.vertexColor[3] == 0.8
+        and reusedFrame.glowPulse.animations.Alpha.SetToAlphaArgs[1] == 0.5)
     glowHide()
     popGlow.scripts.OnFinished()
     check("expiry stops the glow and a stale entrance cannot restart it",
         not reusedFrame.shown and not reusedFrame.alertGlow.shown and not reusedFrame.glowPulse.playing)
+    current.screenProfiles.apply.glow = ns.normalizeScreenGlow()
     ns.showScreenText(current, "apply", "pulse again")
     popGlow.scripts.OnFinished()
+    check("a reused glow picks up the latest settings",
+        reusedFrame.alertGlow == glow and glow.points.TOPLEFT[1] == -38 and glow.points.TOPLEFT[2] == 28
+        and glow.vertexColor[2] == 0.57 and reusedFrame.glowPulse.animations.Alpha.SetToAlphaArgs[1] == 0.86)
     current.screenProfiles.apply.animation = "none"
     ns.showScreenText(current, "apply", "plain")
     check("a new plain alert clears a running glow", reusedFrame.shown and not reusedFrame.alertGlow.shown
@@ -1588,6 +1605,26 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
     ns.applyScreenFrameStyle, ns.positionScreenFrame = realApplyStyle, realPosition
     ns.applyScreenFontStyle, ns.fitScreenFrame = realFontStyle, realFit
     ns.screenFrames, ns.screenFramePool = realFrames, realPool
+end
+
+do
+    local legacy = ns.normalizeScreenProfile({ animation = "pop" })
+    local new = ns.newScreenProfile()
+    check("old defaults migrate and new profiles start with Pop & Glow",
+        legacy.animation == "popGlow" and new.animation == "popGlow" and new.glow.color ~= legacy.glow.color)
+    legacy.animation = "pop"
+    ns.normalizeScreenProfile(legacy)
+    check("a subsequent Pop choice and other animations survive normalization",
+        legacy.animation == "pop" and ns.normalizeScreenProfile({ animation = "none" }).animation == "none"
+        and ns.normalizeScreenProfile({ animation = "rise" }).animation == "rise")
+    local rule = { screenProfiles = { m1 = { enabled = true, text = "Imported" } } }
+    local marker = ns.getRuleScreenProfile(rule, "m1")
+    check("imported marker profiles get glow settings on first use",
+        marker.animation == "popGlow" and marker.glow.width == 38 and marker.text == "Imported")
+    local clamped = ns.normalizeScreenGlow({ width = "110", height = -1, brightness = 0 / 0, color = { b = 2 } })
+    check("glow settings restore defaults and clamp persisted values",
+        clamped.width == 96 and clamped.height == 0 and clamped.brightness == 86
+        and clamped.color.g == 0.57 and clamped.color.b == 1)
 end
 
 -- Screen text: a FontString without a font raises "Font not set" on SetText. The font is set first, and a
