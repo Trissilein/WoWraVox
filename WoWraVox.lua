@@ -11788,48 +11788,84 @@ function ns.createSettingsPanel()
             sessionTime:SetPoint("TOPLEFT", window, "TOPLEFT", 17, -121)
             sessionTime:SetTextColor(0.7, 0.75, 0.83)
 
+            local groups = {
+                { "Corrections and variable timings", 1, 0.67, 0.46, "Corrections" },
+                { "Confirmed timings", 0.58, 0.88, 0.67, "Confirmed" },
+                { "New measurements", 0.62, 0.77, 1, "New measurements" },
+                { "Fallback uses", 0.94, 0.79, 0.48, "Fallbacks" },
+            }
             local cards = {}
-            for index, definition in ipairs({
-                { "new", "New measurements", 0.62, 0.77, 1 },
-                { "confirmed", "Confirmed timings", 0.58, 0.88, 0.67 },
-                { "fallbackUses", "Fallback uses", 0.94, 0.79, 0.48 },
-                { "corrected", "Corrected estimates", 1, 0.67, 0.46 },
-            }) do
-                local card = CreateFrame("Frame", nil, window)
-                card:SetHeight(53)
+            for index, group in ipairs(groups) do
+                local card = CreateFrame("Button", nil, window)
+                card:SetHeight(48)
                 local bg = card:CreateTexture(nil, "BACKGROUND")
                 bg:SetAllPoints()
                 bg:SetColorTexture(0.15, 0.18, 0.23, 0.8)
+                local hover = card:CreateTexture(nil, "HIGHLIGHT")
+                hover:SetAllPoints()
+                hover:SetColorTexture(group[2], group[3], group[4], 0.18)
                 local number = createLabel(card, "", "GameFontNormalLarge")
                 number:SetPoint("TOPLEFT", card, "TOPLEFT", 8, -6)
-                number:SetTextColor(definition[3], definition[4], definition[5])
-                local label = createLabel(card, definition[2], "WoWraVoxFontHighlightSmall")
+                number:SetTextColor(group[2], group[3], group[4])
+                local label = createLabel(card, group[5], "WoWraVoxFontHighlightSmall")
                 label:SetPoint("TOPLEFT", card, "TOPLEFT", 8, -27)
                 label:SetPoint("TOPRIGHT", card, "TOPRIGHT", -5, -27)
                 label:SetJustifyH("LEFT")
                 label:SetWordWrap(true)
-                cards[index] = { frame = card, number = number, key = definition[1] }
+                cards[index] = { frame = card, number = number }
+                addHelpTooltip(card, group[1], "Jump to this category")
             end
 
             local statsDetail = createLabel(window, "", "WoWraVoxFontHighlightSmall")
-            statsDetail:SetPoint("TOPLEFT", window, "TOPLEFT", 17, -205)
+            statsDetail:SetPoint("TOPLEFT", window, "TOPLEFT", 17, -199)
+            statsDetail:SetPoint("TOPRIGHT", window, "TOPRIGHT", -17, -199)
+            statsDetail:SetJustifyH("LEFT")
             statsDetail:SetTextColor(0.7, 0.75, 0.83)
             local scroll = CreateFrame("ScrollFrame", nil, window, "UIPanelScrollFrameTemplate")
-            scroll:SetPoint("TOPLEFT", window, "TOPLEFT", 16, -228)
+            scroll:SetPoint("TOPLEFT", window, "TOPLEFT", 16, -272)
             scroll:SetPoint("BOTTOMRIGHT", window, "BOTTOMRIGHT", -34, 16)
             local body = CreateFrame("Frame", nil, scroll)
             scroll:SetScrollChild(body)
             local empty = createLabel(body, "", "WoWraVoxFontHighlight")
             empty:SetPoint("TOPLEFT", body, "TOPLEFT", 8, -10)
             local stateLabel = { active = "Learning active", paused = "Learning paused", off = "Learning off" }
-            local groups = {
-                { "Corrections and variable timings", 1, 0.67, 0.46 },
-                { "Confirmed timings", 0.58, 0.88, 0.67 },
-                { "New measurements", 0.62, 0.77, 1 },
-                { "Fallback uses", 0.94, 0.79, 0.48 },
-            }
             local details = { aura = "Aura duration", cooldown = "Cooldown" }
             local headers, rows = {}, {}
+            local grouped, sessionPanels, panelState = {}, {}, nil
+            local sortMode = "priority"
+            local renderRows
+
+            local sorts = {
+                { key = "priority", label = "By priority" },
+                { key = "count", label = "By number of entries" },
+                { key = "name", label = "By category name" },
+            }
+            local sort = createScreenChoiceDropdown(window, 155, sorts, function(choice) return choice.key end,
+                function(choice) return L(choice.label) end, function(key)
+                    sortMode = key
+                    renderRows(nil, true)
+                end)
+            sort.screenValue = sortMode
+            UIDropDownMenu_SetSelectedValue(sort, sortMode)
+            UIDropDownMenu_SetText(sort, L(sorts[1].label))
+            ns.Layout.placeDropdown(sort, window, 16, -232, 155)
+
+            local collapseAll = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+            collapseAll:SetSize(107, 24)
+            collapseAll:SetPoint("TOPRIGHT", window, "TOPRIGHT", -16, -235)
+            collapseAll:SetText(L("Collapse all"))
+            ns.Skin.Register(collapseAll, "button")
+            local expandAll = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+            expandAll:SetSize(107, 24)
+            expandAll:SetPoint("RIGHT", collapseAll, "LEFT", -6, 0)
+            expandAll:SetText(L("Expand all"))
+            ns.Skin.Register(expandAll, "button")
+            for _, button in ipairs({ expandAll, collapseAll }) do
+                button:SetScript("OnClick", function(self)
+                    for index in ipairs(groups) do panelState.open[index] = self == expandAll end
+                    renderRows(nil, true)
+                end)
+            end
 
             local function formatDuration(seconds)
                 if seconds < 60 then
@@ -11880,64 +11916,120 @@ function ns.createSettingsPanel()
                 return row
             end
 
-            local function renderRows(entries)
-                local grouped = { {}, {}, {}, {} }
+            local function populateRow(row, entry, group, index)
+                row.spellID = entry.spellID
+                local spell = getSpellInfo(entry.spellID)
+                local icon = spell and spell.iconID
+                row.icon:SetTexture(ns._ScreenIcon.isValid(icon) and icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+                row.name:SetText((spell and spell.name or entry.name or L("Spell")):gsub("|", "||"))
+                local correction = entry.lastPrediction == "corrected" and entry.predictedDuration and entry.readableDuration
+                local finding = entry.state == "variable" and "Variable timing"
+                    or (entry.corrected or 0) > 0 and "Corrected estimate"
+                    or entry.state == "confirmed" and "Confirmed timing"
+                    or (entry.verified or 0) > 0 and "Verified estimate"
+                    or index == 3 and "First measurement" or (entry.source == "legacy" and "Previous cache" or "Fallback used")
+                local detail = L(finding) .. "  ·  " .. L(details[entry.kind] or "Spell")
+                local useCount = (entry.uses or 0) > 0 and L("%d used"):format(entry.uses) or nil
+                row.detail:SetText(useCount and body:GetWidth() >= 500 and detail .. "  ·  " .. useCount or detail)
+                row.detail:SetTextColor(group[2], group[3], group[4])
+                row.value:SetText(correction and (formatDuration(entry.predictedDuration) .. " → " ..
+                    formatDuration(entry.readableDuration)) or (entry.state ~= "variable" and entry.duration
+                    and formatDuration(entry.duration) or ""))
+                local textWidth = math.max(1, body:GetWidth() - 69 - row.value:GetStringWidth())
+                row.name:SetWidth(textWidth)
+                row.detail:SetWidth(textWidth)
+                local usage = {}
+                if useCount and (body:GetWidth() < 500 or entry.source == "legacy") then
+                    usage[#usage + 1] = useCount .. (entry.source == "legacy" and " (" .. L("Previous cache") .. ")" or "")
+                end
+                if (entry.verified or 0) > 0 or (entry.corrected or 0) > 0 then
+                    usage[#usage + 1] = L("%d verified / %d corrected"):format(entry.verified or 0, entry.corrected or 0)
+                end
+                row.usage = #usage > 0 and table.concat(usage, "  ·  ") or nil
+                row:Show()
+            end
+
+            local function groupEntries(entries)
+                local result = { {}, {}, {}, {} }
                 for index = #entries, 1, -1 do
                     local entry = entries[index]
                     local group = (entry.state == "variable" or (entry.corrected or 0) > 0) and 1
                         or (entry.state == "confirmed" or (entry.verified or 0) > 0) and 2
                         or (entry.state == "new" or entry.state == "pending") and 3 or 4
-                    table.insert(grouped[group], entry)
+                    table.insert(result[group], entry)
                 end
+                return result
+            end
+
+            local function makeHeader(index, group)
+                local header = CreateFrame("Button", nil, body)
+                header:SetHeight(31)
+                local bg = header:CreateTexture(nil, "BACKGROUND")
+                bg:SetAllPoints()
+                bg:SetColorTexture(0.18, 0.21, 0.26, 0.94)
+                local hover = header:CreateTexture(nil, "HIGHLIGHT")
+                hover:SetAllPoints()
+                hover:SetColorTexture(group[2], group[3], group[4], 0.15)
+                header.arrow = createLabel(header, "", "GameFontNormalLarge")
+                header.arrow:SetPoint("LEFT", header, "LEFT", 9, 0)
+                header.arrow:SetTextColor(group[2], group[3], group[4])
+                local label = createLabel(header, group[1], "WoWraVoxFontNormal")
+                label:SetPoint("LEFT", header, "LEFT", 29, 0)
+                label:SetTextColor(group[2], group[3], group[4])
+                header.count = createLabel(header, "", "WoWraVoxFontHighlightSmall")
+                header.count:SetPoint("RIGHT", header, "RIGHT", -10, 0)
+                header:SetScript("OnClick", function()
+                    panelState.open[index] = not panelState.open[index]
+                    renderRows()
+                end)
+                return header
+            end
+
+            renderRows = function(jumpIndex, resetScroll)
+                local order = { 1, 2, 3, 4 }
+                if sortMode == "count" then
+                    table.sort(order, function(a, b)
+                        if #grouped[a] == #grouped[b] then return a < b end
+                        return #grouped[a] > #grouped[b]
+                    end)
+                elseif sortMode == "name" then
+                    table.sort(order, function(a, b) return L(groups[a][5]):lower() < L(groups[b][5]):lower() end)
+                end
+
+                local cardWidth = math.floor((window:GetWidth() - 56) / #cards)
+                local targetScroll = resetScroll and 0 or scroll:GetVerticalScroll()
                 local y, rowIndex = 0, 0
-                for index, group in ipairs(groups) do
+                for position, index in ipairs(order) do
+                    local group, card = groups[index], cards[index]
                     local entriesInGroup = grouped[index]
+                    card.frame:ClearAllPoints()
+                    card.frame:SetPoint("TOPLEFT", window, "TOPLEFT", 16 + (position - 1) * (cardWidth + 8), -144)
+                    card.frame:SetWidth(cardWidth)
+                    card.frame:SetEnabled(#entriesInGroup > 0)
+                    card.frame:SetAlpha(#entriesInGroup > 0 and 1 or 0.45)
+                    card.number:SetText(tostring(#entriesInGroup))
                     if #entriesInGroup > 0 then
-                        local header = headers[index] or createLabel(body, group[1], "WoWraVoxFontNormal")
+                        if jumpIndex == index then targetScroll = y end
+                        local header = headers[index] or makeHeader(index, group)
                         headers[index] = header
-                        header:SetTextColor(group[2], group[3], group[4])
                         header:ClearAllPoints()
-                        header:SetPoint("TOPLEFT", body, "TOPLEFT", 4, -y - 4)
+                        header:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y)
+                        header:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -y)
+                        header.arrow:SetText(panelState.open[index] and "−" or "+")
+                        header.count:SetText(tostring(#entriesInGroup))
                         header:Show()
-                        y = y + 24
-                        for _, entry in ipairs(entriesInGroup) do
-                            rowIndex = rowIndex + 1
-                            local row = rows[rowIndex] or makeRow()
-                            rows[rowIndex] = row
-                            row:ClearAllPoints()
-                            row:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y)
-                            row:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -y)
-                            row.spellID = entry.spellID
-                            local spell = getSpellInfo(entry.spellID)
-                            local icon = spell and spell.iconID
-                            row.icon:SetTexture(ns._ScreenIcon.isValid(icon) and icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-                            row.name:SetText((spell and spell.name or entry.name or L("Spell")):gsub("|", "||"))
-                            local correction = entry.lastPrediction == "corrected" and entry.predictedDuration and entry.readableDuration
-                            local finding = entry.state == "variable" and "Variable timing"
-                                or (entry.corrected or 0) > 0 and "Corrected estimate"
-                                or entry.state == "confirmed" and "Confirmed timing"
-                                or (entry.verified or 0) > 0 and "Verified estimate"
-                                or index == 3 and "First measurement" or (entry.source == "legacy" and "Previous cache" or "Fallback used")
-                            local detail = L(finding) .. "  ·  " .. L(details[entry.kind] or "Spell")
-                            local useCount = (entry.uses or 0) > 0 and L("%d used"):format(entry.uses) or nil
-                            row.detail:SetText(useCount and body:GetWidth() >= 500 and detail .. "  ·  " .. useCount or detail)
-                            row.detail:SetTextColor(group[2], group[3], group[4])
-                            row.value:SetText(correction and (formatDuration(entry.predictedDuration) .. " → " ..
-                                formatDuration(entry.readableDuration)) or (entry.state ~= "variable" and entry.duration
-                                and formatDuration(entry.duration) or ""))
-                            local textWidth = math.max(1, body:GetWidth() - 69 - row.value:GetStringWidth())
-                            row.name:SetWidth(textWidth)
-                            row.detail:SetWidth(textWidth)
-                            local usage = {}
-                            if useCount and (body:GetWidth() < 500 or entry.source == "legacy") then
-                                usage[#usage + 1] = useCount .. (entry.source == "legacy" and " (" .. L("Previous cache") .. ")" or "")
+                        y = y + 34
+                        if panelState.open[index] then
+                            for _, entry in ipairs(entriesInGroup) do
+                                rowIndex = rowIndex + 1
+                                local row = rows[rowIndex] or makeRow()
+                                rows[rowIndex] = row
+                                row:ClearAllPoints()
+                                row:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y)
+                                row:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -y)
+                                populateRow(row, entry, group, index)
+                                y = y + 49
                             end
-                            if (entry.verified or 0) > 0 or (entry.corrected or 0) > 0 then
-                                usage[#usage + 1] = L("%d verified / %d corrected"):format(entry.verified or 0, entry.corrected or 0)
-                            end
-                            row.usage = #usage > 0 and table.concat(usage, "  ·  ") or nil
-                            row:Show()
-                            y = y + 49
                         end
                         y = y + 8
                     elseif headers[index] then
@@ -11946,8 +12038,18 @@ function ns.createSettingsPanel()
                 end
                 for index = rowIndex + 1, #rows do rows[index]:Hide() end
                 body:SetHeight(math.max(36, y))
+                if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
+                scroll:SetVerticalScroll(math.min(targetScroll, math.max(0, body:GetHeight() - scroll:GetHeight())))
             end
-            local function updateOverview()
+
+            for index, card in ipairs(cards) do
+                card.frame:SetScript("OnClick", function()
+                    panelState.open[index] = true
+                    renderRows(index)
+                end)
+            end
+
+            local function updateOverview(resetScroll)
                 local mode = ns.SpellTiming.GetLearningMode() or "off"
                 checkpoint:SetChecked(mode == "checkpoint")
                 checkpoint:SetEnabled(mode ~= "off")
@@ -11959,29 +12061,41 @@ function ns.createSettingsPanel()
                     and date("%Y-%m-%d  %H:%M", startedAt) or "")
                 for index, button in ipairs(tabs) do button.selection:SetShown(index == selectedSession) end
                 local counts = session and session.counts or {}
-                for _, card in ipairs(cards) do
-                    card.number:SetText(tostring(counts[card.key] or 0))
-                end
-                statsDetail:SetText(session and L("%d estimates verified · %d variable timings"):format(
-                    counts.verified or 0, counts.variable or 0) or "")
+                statsDetail:SetText(session and (L("%d new · %d confirmed · %d corrected"):format(
+                    counts.new or 0, counts.confirmed or 0, counts.corrected or 0) .. "\n" ..
+                    L("%d fallback uses · %d estimates verified · %d variable timings"):format(
+                        counts.fallbackUses or 0, counts.verified or 0, counts.variable or 0)) or "")
                 local entries = session and session.entries or {}
+                grouped = groupEntries(entries)
+                panelState = sessionPanels[selectedSession]
+                local sessionID = session and session.id
+                if not panelState or panelState.id ~= sessionID then
+                    panelState = { id = sessionID, open = {} }
+                    sessionPanels[selectedSession] = panelState
+                end
+                if #entries > 0 and not next(panelState.open) then
+                    for index, category in ipairs(grouped) do
+                        if #category > 0 then panelState.open[index] = true; break end
+                    end
+                end
+                expandAll:SetEnabled(#entries > 0)
+                collapseAll:SetEnabled(#entries > 0)
                 empty:SetText(L(session and "No learning activity yet." or "No previous learning data."))
                 empty:SetShown(#entries == 0)
-                renderRows(entries)
-                scroll:SetVerticalScroll(0)
+                renderRows(nil, resetScroll)
             end
             for index, button in ipairs(tabs) do
                 button:SetScript("OnClick", function()
                     if selectedSession == index then return end
                     selectedSession = index
-                    updateOverview()
+                    updateOverview(true)
                 end)
             end
             checkpoint:SetScript("OnClick", function(self)
                 ns.SpellTiming.SetLearningMode(self:GetChecked() and "checkpoint" or "on")
                 updateOverview()
             end)
-            refresh:SetScript("OnClick", updateOverview)
+            refresh:SetScript("OnClick", function() updateOverview(false) end)
             window:SetScript("OnShow", function()
                 window:SetSize(math.min(740, UIParent:GetWidth() - 32), math.min(540, UIParent:GetHeight() - 32))
                 body:SetWidth(window:GetWidth() - 50)
@@ -11991,13 +12105,7 @@ function ns.createSettingsPanel()
                     button:SetPoint("TOPLEFT", window, "TOPLEFT", 16 + (index - 1) * (tabWidth + 8), -88)
                     button:SetWidth(tabWidth)
                 end
-                local cardWidth = math.floor((window:GetWidth() - 56) / #cards)
-                for index, card in ipairs(cards) do
-                    card.frame:ClearAllPoints()
-                    card.frame:SetPoint("TOPLEFT", window, "TOPLEFT", 16 + (index - 1) * (cardWidth + 8), -144)
-                    card.frame:SetWidth(cardWidth)
-                end
-                updateOverview()
+                updateOverview(true)
             end)
             return window
         end
