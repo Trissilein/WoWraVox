@@ -264,6 +264,7 @@ ns.Locales.deDE = {
     ["Save reminder"] = "Speicherhinweis",
     ["Self-Improvement"] = "Selbstoptimierung",
     ["Learning overview"] = "Lernübersicht",
+    ["Review learned spell timings and fallback results from recent sessions."] = "Zeigt gelernte Zauberzeiten und Fallback-Ergebnisse der letzten Sitzungen.",
     ["Learns spell timings locally and uses confirmed timings when live data is unavailable."] = "Lernt Zauberzeiten lokal und nutzt bestätigte Zeiten, wenn Live-Daten fehlen.",
     ["After a dungeon with new learning progress, asks whether to reload the interface and save."] = "Fragt nach einem Dungeon mit neuem Lernfortschritt, ob du die UI zum Speichern neu laden möchtest.",
     ["Reload the interface to save the newly learned spell timings?"] = "UI neu laden, um die neu gelernten Zauberzeiten zu speichern?",
