@@ -1528,8 +1528,7 @@ local function collectPlayerAuras(candidates)
     end
 end
 
-local function collectSpellbook(candidates, needle, matchNumericID, spellNames)
-    local numericID = tonumber(needle)
+local function collectSpellbook(candidates, needle, spellNames)
     if not (C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines
         and C_SpellBook.GetSpellBookSkillLineInfo and C_SpellBook.GetSpellBookItemType
         and C_SpellBook.GetSpellBookItemName
@@ -1553,9 +1552,7 @@ local function collectSpellbook(candidates, needle, matchNumericID, spellNames)
                         namePublic = secretOK and not secret
                     end
                     local nameMatches = namePublic and name:lower():find(needle, 1, true)
-                    local idMatches = matchNumericID and numericID
-                        and (numericID == spellID or (#needle >= 3 and tostring(spellID):find(needle, 1, true) ~= nil))
-                    if nameMatches or idMatches then
+                    if nameMatches then
                         candidates[spellID] = candidates[spellID] or "Spellbook"
                         if spellNames and namePublic then spellNames[spellID] = name end
                     end
@@ -1585,7 +1582,7 @@ function ns._Aura.searchAvailableSpells(query, exactNameID)
     end
     if isPublicNumber(exactNameID) then candidates[exactNameID] = candidates[exactNameID] or "Spell ID" end
     collectPlayerAuras(candidates)
-    collectSpellbook(candidates, needle, true)
+    if not numericQuery then collectSpellbook(candidates, needle) end
     local scan = ns.spellSearch.partial
     if not numericQuery and scan and scan.query:lower() == needle and scan.rule == selectedAuraRule then
         for id, info in pairs(scan.matches) do
@@ -1595,9 +1592,7 @@ function ns._Aura.searchAvailableSpells(query, exactNameID)
     end
     local results, hasPending, exactNamePending = {}, false, false
     for id, origin in pairs(candidates) do
-        local idText = tostring(id)
-        local idMatches = numericQuery and (id == numericID
-            or (#needle >= 3 and idText:find(needle, 1, true) ~= nil))
+        local idMatches = numericQuery and id == numericID
         if not numericQuery or idMatches then
             local info, status = partialInfo[id], "valid"
             if not info then info, status = getSpellInfo(id) end
@@ -1605,7 +1600,7 @@ function ns._Aura.searchAvailableSpells(query, exactNameID)
             if id == exactNameID and status == "pending" then exactNamePending = true end
             if status == "valid" and (idMatches or (not numericQuery and info.name:lower():find(needle, 1, true))) then
                 local nameLower = info.name:lower()
-                local rank = numericQuery and (id == numericID and 0 or 1)
+                local rank = numericQuery and 0
                     or (nameLower == needle and 0 or (nameLower:sub(1, #needle) == needle and 1 or 2))
                 table.insert(results, { id = id, name = info.name, icon = info.iconID, origin = origin, rank = rank })
             end
@@ -1711,26 +1706,51 @@ function ns._Aura.cancelPartialSpellSearch()
     ns.spellSearch.partial = nil
 end
 
-local function searchSpellbookSkills(query)
+function ns.spellSearch.linkID(link)
+    if type(link) ~= "string" or (issecretvalue and issecretvalue(link)) then return nil end
+    local query = trim(link)
+    local payload = query:match("^|c%x%x%x%x%x%x%x%x(.+)|r$") or query
+    local digits, suffix = payload:match("^|Hspell:(%d+)([^|]*)|h[^|\r\n]*|h$")
+    if suffix == "" or (suffix and suffix:sub(1, 1) == ":") then
+        return ns._Aura.validIntegerID(digits)
+    end
+end
+
+function ns.spellSearch.exactNameID(query)
+    if C_Spell and C_Spell.GetSpellIDForSpellIdentifier then
+        local ok, id = pcall(C_Spell.GetSpellIDForSpellIdentifier, query)
+        if ok and isPublicNumber(id) then return id end
+    end
+    if C_Spell and C_Spell.GetSpellInfo then
+        local ok, id = pcall(function() return C_Spell.GetSpellInfo(query).spellID end)
+        if ok and isPublicNumber(id) then return id end
+    end
+end
+
+function ns.spellSearch.skillResults(query)
     query = trim(query)
     if query == "" then return {} end
     local needle = query:lower()
-    local numericID = tonumber(query)
-    local numericQuery = needle:match("^%d+$") ~= nil
+    local numericID = ns.spellSearch.linkID(query) or (query:match("^%d+$") and ns._Aura.validIntegerID(query))
+    if numericID then
+        local info, status = getSpellInfo(numericID)
+        return info and {{ id = numericID, name = info.name, icon = info.iconID, origin = "Spell ID", rank = 0 }} or {},
+            status == "pending"
+    end
+    if tonumber(query) or query:find("|H", 1, true) then return {} end
+
     local candidates = {}
-    collectSpellbook(candidates, needle, true)
-    local results = {}
-    for id in pairs(candidates) do
-        local idMatches = numericQuery and (id == numericID
-            or (#needle >= 3 and tostring(id):find(needle, 1, true) ~= nil))
-        if not numericQuery or idMatches then
-            local info, status = getSpellInfo(id)
-            if status == "valid" and (idMatches or (not numericQuery and info.name:lower():find(needle, 1, true))) then
-                local nameLower = info.name:lower()
-                local rank = numericQuery and (id == numericID and 0 or 1)
-                    or (nameLower == needle and 0 or (nameLower:sub(1, #needle) == needle and 1 or 2))
-                table.insert(results, { id = id, name = info.name, icon = info.iconID, origin = "Spellbook", rank = rank })
-            end
+    collectSpellbook(candidates, needle)
+    local exactID = ns.spellSearch.exactNameID(query)
+    if exactID then candidates[exactID] = candidates[exactID] or "Spell ID" end
+    local results, pending = {}, false
+    for id, origin in pairs(candidates) do
+        local info, status = getSpellInfo(id)
+        pending = pending or status == "pending"
+        if info and info.name:lower():find(needle, 1, true) then
+            local nameLower = info.name:lower()
+            local rank = nameLower == needle and 0 or (nameLower:sub(1, #needle) == needle and 1 or 2)
+            table.insert(results, { id = id, name = info.name, icon = info.iconID, origin = origin, rank = rank })
         end
     end
     table.sort(results, function(a, b)
@@ -1738,7 +1758,52 @@ local function searchSpellbookSkills(query)
         if a.name ~= b.name then return a.name < b.name end
         return a.id < b.id
     end)
-    return results
+    return results, pending
+end
+
+function ns.spellSearch.enterResult(results, pending)
+    if pending or #results == 0 then return nil end
+    if #results == 1 or (results[1].rank == 0 and results[2].rank ~= 0) then
+        return results[1]
+    end
+end
+
+function ns.spellSearch.acceptLink(link, armedInput, auraInput, skillInput)
+    local id = ns.spellSearch.linkID(link)
+    if not id then return nil end
+    if ChatFrameUtil.GetActiveWindow and ChatFrameUtil.GetActiveWindow() then return nil end
+    if MacroFrameText and MacroFrameText:HasFocus() then return nil end
+    local focus = GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()
+    for _, input in ipairs({ auraInput, skillInput }) do
+        if input:IsVisible() and (input:HasFocus() or (input == armedInput and not focus)) then
+            input:SetFocus()
+            input:SetText(tostring(id))
+            return input
+        end
+    end
+end
+
+function ns.spellSearch.endBookSelection()
+    local search = ns.spellSearch
+    if not search.bookInput then return end
+    search.bookInput = nil
+    optionsFrame:SetFrameStrata(search.editorStrata)
+end
+
+function ns.spellSearch.openBook(input)
+    PlayerSpellsUtil.OpenToSpellBookTab()
+    if not (PlayerSpellsFrame and PlayerSpellsFrame:IsShown()) then return end
+    local search = ns.spellSearch
+    if search.bookFrame ~= PlayerSpellsFrame then
+        search.bookFrame = PlayerSpellsFrame
+        PlayerSpellsFrame:HookScript("OnHide", search.endBookSelection)
+    end
+    if not search.bookInput then search.editorStrata = optionsFrame:GetFrameStrata() end
+    search.bookInput = input
+    input:ClearFocus()
+    searchPopup:Hide()
+    skillSearchPopup:Hide()
+    optionsFrame:SetFrameStrata("LOW")
 end
 
 local function safeAuraField(aura, key)
@@ -3313,7 +3378,7 @@ local function scanAuraTrackerSeals(nameFilter)
     local needle = locale == "enUS" and "seal of " or locale == "deDE" and "siegel " or filter:lower()
     if needle == "" then return 0, "manual-filter-required" end
     local spellbookIDs, spellNames = {}, {}
-    collectSpellbook(spellbookIDs, needle, false, spellNames)
+    collectSpellbook(spellbookIDs, needle, spellNames)
     local rows = {}
     for spellID in pairs(spellbookIDs) do
         local name = spellNames[spellID]
@@ -4878,6 +4943,16 @@ local function stylePanel(panel, r, g, b, kind)
     if kind ~= false then ns.Skin.Register(panel, kind or "panel") end
 end
 
+function ns.spellSearch.createBookButton(parent, input)
+    local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    button:SetSize(94, 30)
+    button:SetText(L("Spellbook"))
+    addHelpTooltip(button, "Spellbook", "Shift-click a spell in the spellbook to fill this field.")
+    button:SetScript("OnClick", function() ns.spellSearch.openBook(input) end)
+    ns.Skin.Register(button, "button")
+    return button
+end
+
 local function createEditBox(parent, width, height)
     local box = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
     box:SetAutoFocus(false)
@@ -5195,7 +5270,7 @@ function ns.ApplyLearnedTrigger(rule, triggerType)
         if auraEditor and auraEditor.skillTriggerDropdown and label then
             UIDropDownMenu_SetSelectedValue(auraEditor.skillTriggerDropdown, triggerType)
             UIDropDownMenu_SetText(auraEditor.skillTriggerDropdown, L(label))
-            auraEditor.skillLearningStatus:SetText(L(ns.SkillTracking.GetTriggerDescription(triggerType)))
+            if optionsFrame and optionsFrame:IsShown() then ns.Layout.layoutEditorFocus(false) end
         end
         scanSkillRules()
     end
@@ -6444,7 +6519,7 @@ ns.Layout.layoutEditorFocus = function(isAura)
     local sourceFooter = showTrackingLegend and 27 or 8
     local sourceRowsHeight = (isAura or isItem) and math.max(1, sourceCount * ns.Layout.MEMBER_ROW_H) or 1
     local sourceScrollHeight = math.min(sourceRowsHeight, math.max(1, viewportHeight - sourceTop - sourceFooter))
-    local sourcePanelHeight = isSkill and 73 or sourceTop + sourceScrollHeight + sourceFooter
+    local sourcePanelHeight = isSkill and 58 or sourceTop + sourceScrollHeight + sourceFooter
     triggerPanel:ClearAllPoints()
     triggerPanel:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", 8, 0)
     triggerPanel:SetPoint("TOPRIGHT", auraEditor, "TOPRIGHT", -8, 0)
@@ -6457,7 +6532,10 @@ ns.Layout.layoutEditorFocus = function(isAura)
     triggerHelpButton:SetShown(isAura)
     triggerInputBox:ClearAllPoints()
     triggerInputBox:SetPoint("TOPLEFT", triggerPanel, "TOPLEFT", ns.Layout.FIELD_X, -13)
-    triggerInputBox:SetPoint("RIGHT", isAura and auraEditor.skillLearnButton or triggerAddButton, "LEFT", -8, 0)
+    triggerInputBox:SetPoint("RIGHT", isAura and triggerInputBox.bookButton or triggerAddButton, "LEFT", -8, 0)
+    triggerInputBox.bookButton:ClearAllPoints()
+    triggerInputBox.bookButton:SetPoint("RIGHT", auraEditor.skillLearnButton, "LEFT", -6, 0)
+    triggerInputBox.bookButton:SetShown(isAura and section == "sources")
     triggerAddButton:ClearAllPoints()
     triggerAddButton:SetSize(ns.Layout.BUTTON_W, 30)
     triggerAddButton:SetPoint("TOPRIGHT", triggerPanel, "TOPRIGHT", ns.Layout.RIGHT, -13)
@@ -6495,19 +6573,25 @@ ns.Layout.layoutEditorFocus = function(isAura)
         auraEditor.allRanksCheck:Hide()
         auraEditor.allRanksLabel:Hide()
     end
-    auraEditor.skillTriggerLabel:SetShown(isSkill and section == "sources")
-    auraEditor.skillTriggerDropdown:SetShown(isSkill and section == "sources")
-    auraEditor.skillLearningStatus:SetShown(isSkill and section == "sources")
+    local showSkill = isSkill and section == "sources"
+    local showAuraLearn = isAura and section == "sources" and selectedAuraRule and not selectedAuraRule.builtin
+    local learning = ns.SkillTracking.learning
+    local showAuraProgress = showAuraLearn and learning and learning.rule == selectedAuraRule
+        and (learning.phase == "waiting" or learning.phase == "observing")
+    auraEditor.skillSpellLabel:SetShown(showSkill)
+    auraEditor.skillSpellText:SetShown(showSkill)
+    auraEditor.skillChangeSpell:SetShown(showSkill)
+    auraEditor.skillLearnButton:SetShown(showAuraLearn == true)
+    auraEditor.skillLearningStatus:SetShown(showAuraProgress == true)
+    if showAuraProgress then triggerStatus:Hide() end
+    auraEditor.skillLearningStatus:ClearAllPoints()
+    auraEditor.skillLearningStatus:SetPoint("TOPLEFT", triggerPanel, "TOPLEFT", ns.Layout.PAD, -76)
+    auraEditor.skillLearningStatus:SetPoint("RIGHT", triggerPanel, "RIGHT", -ns.Layout.PAD, 0)
     if isSkill then
-        auraEditor.skillTriggerLabel:ClearAllPoints()
-        auraEditor.skillTriggerLabel:SetPoint("TOPLEFT", triggerPanel, "TOPLEFT", ns.Layout.PAD, -22)
-        ns.Layout.placeDropdown(auraEditor.skillTriggerDropdown, triggerPanel, ns.Layout.COL1, -13, width - ns.Layout.FIELD_X - 150)
-        auraEditor.skillLearnButton:SetShown(section == "sources")
-        auraEditor.skillLearningStatus:ClearAllPoints()
-        auraEditor.skillLearningStatus:SetPoint("TOPLEFT", triggerPanel, "TOPLEFT", ns.Layout.PAD, -51)
-        auraEditor.skillLearningStatus:SetPoint("RIGHT", triggerPanel, "RIGHT", ns.Layout.RIGHT, 0)
-        else
-            auraEditor.skillLearnButton:SetShown(isAura and section == "sources" and selectedAuraRule ~= nil and selectedAuraRule.builtin ~= true)
+        auraEditor.skillSpellLabel:SetPoint("TOPLEFT", triggerPanel, "TOPLEFT", ns.Layout.PAD, -22)
+        auraEditor.skillChangeSpell:SetPoint("TOPRIGHT", triggerPanel, "TOPRIGHT", ns.Layout.RIGHT, -13)
+        auraEditor.skillSpellText:SetPoint("LEFT", triggerPanel, "TOPLEFT", ns.Layout.FIELD_X, -22)
+        auraEditor.skillSpellText:SetPoint("RIGHT", auraEditor.skillChangeSpell, "LEFT", -8, 0)
     end
     if isItem then
         triggerLabel:SetText(L("ITEMS"))
@@ -6575,11 +6659,22 @@ ns.Layout.layoutEditorFocus = function(isAura)
         button:SetSize((auraEditor:GetWidth() - modeGap) / 2, modeH)
         button:SetEnabled(auraEditor.outputTab ~= key)
     end
-    local simpleOutput = section == "output" and not isAura and isSkill and selectedSkillRule
-        and selectedSkillRule.triggerType ~= "cooldown"
+    local skillTriggerPanel = auraEditor.skillTriggerPanel
+    local showSkillTrigger = section == "output" and isSkill and rule ~= nil
+    skillTriggerPanel:SetShown(showSkillTrigger)
+    local skillOutputTop = 0
+    if showSkillTrigger then
+        local hint = skillTriggerPanel.hint
+        hint:SetWidth(math.max(1, auraEditor:GetWidth() - 16 - 2 * ns.Layout.PAD))
+        hint:SetText(L(ns.SkillTracking.GetTriggerDescription(rule.triggerType)))
+        local height = 48 + math.ceil(hint:GetStringHeight()) + 12
+        skillTriggerPanel:SetHeight(height)
+        skillOutputTop = -height - ns.Layout.GAP
+    end
+    local simpleOutput = showSkillTrigger and rule.triggerType ~= "cooldown"
     auraEditor.simpleOutputTabBar:ClearAllPoints()
-    auraEditor.simpleOutputTabBar:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", 0, 0)
-    auraEditor.simpleOutputTabBar:SetPoint("TOPRIGHT", auraEditor, "TOPRIGHT", 0, 0)
+    auraEditor.simpleOutputTabBar:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", 0, skillOutputTop)
+    auraEditor.simpleOutputTabBar:SetPoint("TOPRIGHT", auraEditor, "TOPRIGHT", 0, skillOutputTop)
     auraEditor.simpleOutputTabBar:SetShown(simpleOutput == true)
     for index, key in ipairs({ "ready", "used" }) do
         local button = auraEditor.simpleOutputTabs[key]
@@ -6615,12 +6710,13 @@ ns.Layout.layoutEditorFocus = function(isAura)
                 panel, panelTop = panels.stacksReached, -76
             end
         elseif isItem or (isSkill and selectedSkillRule and selectedSkillRule.triggerType == "cooldown") then
-            timelineHeight = ns.layoutTimeline(0) -- no button row: the editor already starts GAP below the tabs
+            timelineHeight = ns.layoutTimeline(skillOutputTop)
             local key = ns.SelectedMarkerKey(rule)
             panel = key == "ready" and panels.ready or key == "used" and panels.used or panels.beforeExpire
-            panelTop = -timelineHeight - ns.Layout.GAP
+            panelTop = skillOutputTop - timelineHeight - ns.Layout.GAP
         else
-            panel, panelTop = auraEditor.outputTab == "used" and panels.used or panels.ready, -(modeH + ns.Layout.GAP)
+            panel = auraEditor.outputTab == "used" and panels.used or panels.ready
+            panelTop = skillOutputTop - modeH - ns.Layout.GAP
         end
         if panel then
             ns.setNotificationPanelShown(panel, true)
@@ -7545,6 +7641,7 @@ end
 
 runTriggerSearch = function(expectedGeneration)
     if not (triggerInputBox and triggerAddButton and searchPopup and selectedAuraRule) then return end
+    if ns.spellSearch.bookInput then return end
     if expectedGeneration and expectedGeneration ~= searchGeneration then return end
     local query = trim(triggerInputBox:GetText())
     if query == "" then searchPopup:Hide(); return end
@@ -7579,6 +7676,14 @@ runTriggerSearch = function(expectedGeneration)
         triggerStatus:SetTextColor(1, 0.35, 0.25)
         return
     else
+        if not exactSearch then
+            nameSearch = {
+                query = query, rule = selectedAuraRule, generation = searchGeneration,
+                id = ns.spellSearch.exactNameID(query),
+            }
+            triggerAddButton.nameSearch = nameSearch
+            exactSearch = true
+        end
         results, hasPending, exactNamePending = ns._Aura.searchAvailableSpells(
             query, exactSearch and nameSearch.id, selectedAuraRule)
         if exactSearch then nameSearch.pending = exactNamePending end
@@ -7586,7 +7691,7 @@ runTriggerSearch = function(expectedGeneration)
         for _, result in ipairs(results) do
             if result.name:lower() == query:lower() then exactHit = exactHit or result end
         end
-        if exactHit and (exactHit.origin == "Game search" or (exactSearch and nameSearch.id)) then
+        if exactHit and nameSearch.explicit and nameSearch.id then
             exactHit.confirmOnly = true
         end
         for _, result in ipairs(results) do
@@ -7917,7 +8022,9 @@ function updateDetails()
     local savedSearch = triggerAddButton and (triggerAddButton.nameSearch or triggerAddButton.exactResult)
     local preserveSearchQuery = savedSearch and triggerInputBox and savedSearch.rule == rule
         and savedSearch.query == trim(triggerInputBox:GetText())
-    local keepTriggerQuery = unchangedRule and (triggerInputBox:HasFocus() or preserveSearchQuery)
+    if not unchangedRule and ns.spellSearch.bookInput == triggerInputBox then ns.spellSearch.endBookSelection() end
+    local keepTriggerQuery = unchangedRule and (triggerInputBox:HasFocus() or preserveSearchQuery
+        or ns.spellSearch.bookInput == triggerInputBox)
     local query = keepTriggerQuery and triggerInputBox:GetText() or ""
     if not keepTriggerQuery then
         if triggerAddButton then
@@ -7979,8 +8086,6 @@ function updateDetails()
         triggerScroll.backdrop:Show()
         triggerScroll:Show()
         ns.setNotificationPanelShown(ns.notificationPanels.ready, false)
-        auraEditor.skillTriggerLabel:Hide()
-        auraEditor.skillTriggerDropdown:Hide()
         auraEditor.skillLearnButton:Hide()
         auraEditor.skillLearningStatus:Hide()
         readyLabel:Hide()
@@ -8020,7 +8125,7 @@ function updateDetails()
         auraEditor.allRanksCheck:Hide()
         auraEditor.allRanksLabel:Hide()
         auraEditor.iconButton:SetShown(itemRule ~= nil)
-        -- Item rules list their members in the trigger panel; spell cooldown rules show their trigger row there.
+        -- Items list their members here. Cooldown rules show the selected spell.
         triggerLabel:SetShown(itemRule ~= nil)
         if itemRule then triggerLabel:SetText(L("ITEMS")) end
         triggerInputBox:Hide()
@@ -8037,17 +8142,12 @@ function updateDetails()
         itemSourceText:Show()
         ns.setNotificationPanelShown(ns.notificationPanels.apply, false)
         ns.setNotificationPanelShown(ns.notificationPanels.expire, false)
-        auraEditor.skillTriggerLabel:SetShown(skillRule ~= nil)
-        auraEditor.skillTriggerDropdown:SetShown(skillRule ~= nil)
-        auraEditor.skillLearnButton:SetShown(skillRule ~= nil)
-        auraEditor.skillLearningStatus:SetShown(skillRule ~= nil)
         if skillRule then
+            auraEditor.skillSpellText:SetText(("%s  ·  ID %d"):format(
+                (skillInfo and skillInfo.name) or skillRule.name or L("Spell"), skillRule.spellID))
             ns.SkillTracking.NormalizeRule(skillRule)
             UIDropDownMenu_SetSelectedValue(auraEditor.skillTriggerDropdown, skillRule.triggerType)
             UIDropDownMenu_SetText(auraEditor.skillTriggerDropdown, L(ns.SkillTracking.GetTriggerLabel(skillRule.triggerType)))
-            if not (ns.SkillTracking.learning and ns.SkillTracking.learning.rule == skillRule) then
-                auraEditor.skillLearningStatus:SetText(L(ns.SkillTracking.GetTriggerDescription(skillRule.triggerType)))
-            end
         end
         loadNotificationPanel(ns.notificationPanels.ready, readyRule, "ready")
         loadNotificationPanel(ns.notificationPanels.used, readyRule, "used")
@@ -8142,16 +8242,53 @@ local function resetSkillCreationSearch()
     skillSearchGeneration = skillSearchGeneration + 1
     if skillSearchPopup then skillSearchPopup:Hide() end
     if skillSearchBox then
+        skillSearchBox.bookButton:Hide()
         skillSearchBox:SetText("")
         skillSearchBox:ClearFocus()
         skillSearchBox:Hide()
     end
     if skillSearchStatus then skillSearchStatus:Hide() end
+    if creationView then
+        creationView.replaceSkill = nil
+        creationView.heading:SetText(L("ADD RULE"))
+    end
     showCreationOptions()
+end
+
+function ns.ReplaceSkillSource(rule, result, oldSpellName)
+    for _, existing in ipairs(WoWraVoxDB.skills) do
+        if existing ~= rule and existing.spellID == result.id then return false end
+    end
+    if rule.spellID == result.id then return true end
+    ns.SkillTracking.ResetRule(rule)
+    ns.cooldownStopRule(rule)
+    if rule.name == oldSpellName then rule.name = result.name end
+    rule.spellID, rule.icon = result.id, result.icon
+    if (rule.triggerType == "chargeGained" or rule.triggerType == "chargeSpent")
+        and not ns.SkillTracking.HasCharges(result.id) then
+        rule.triggerType = "cooldown"
+    end
+    return true
 end
 
 local function selectSkillSearchResult(result)
     if not result then return end
+    local replacement = creationView.replaceSkill
+    if replacement then
+        if selectedSkill() ~= replacement or not ruleIsCurrent("skills", replacement) then
+            ns.CancelAddRuleView()
+            return
+        end
+        local oldSpell = getSpellInfo(replacement.spellID)
+        if not ns.ReplaceSkillSource(replacement, result, oldSpell and oldSpell.name) then
+            setStatus(L("That spell already has a rule."), true)
+            return
+        end
+        ns.CancelAddRuleView()
+        refreshList()
+        scanSkillRules()
+        return
+    end
     for _, rule in ipairs(WoWraVoxDB.skills) do
         if rule.spellID == result.id then
             addRuleMode = false
@@ -8174,15 +8311,16 @@ local function selectSkillSearchResult(result)
 end
 
 local function runSkillSearch(expectedGeneration)
-    if not (skillSearchBox and skillSearchPopup) then return end
+    if not (skillSearchBox and skillSearchPopup and skillSearchBox:IsVisible()) then return end
+    if ns.spellSearch.bookInput then return end
     if expectedGeneration and expectedGeneration ~= skillSearchGeneration then return end
     local query = trim(skillSearchBox:GetText())
     if query == "" then
         skillSearchPopup:Hide()
-        skillSearchStatus:SetText(L("Type a spell name or ID from your spellbook."))
+        skillSearchStatus:SetText(L("Enter a spell name or ID, or Shift-click in the spellbook."))
         return
     end
-    local results = searchSpellbookSkills(query)
+    local results, pending = ns.spellSearch.skillResults(query)
     local visible = math.min(#results, #skillSearchRows)
     for index, row in ipairs(skillSearchRows) do
         local result = results[index]
@@ -8190,16 +8328,19 @@ local function runSkillSearch(expectedGeneration)
         if result then
             row.icon:SetTexture(result.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
             row.title:SetText(result.name)
-            row.idText:SetText(tostring(result.id) .. " · " .. L("Spellbook"))
+            row.idText:SetText(tostring(result.id) .. " · " .. L(result.origin))
             row:Show()
         else
             row:Hide()
         end
     end
+    local emptyText = L(pending and "Checking spell data…" or "No matching spells.")
+    skillSearchPopup.empty:SetText(emptyText)
     skillSearchPopup.empty:SetShown(visible == 0)
     skillSearchPopup:SetHeight(math.max(36, visible * 36 + 8))
     skillSearchPopup:Show()
-    skillSearchStatus:SetText(visible > 0 and string.format(L("%d matches"), #results) or L("No spellbook matches."))
+    skillSearchStatus:SetText(visible > 0 and string.format(L("%d matches"), #results) or emptyText)
+    return results, pending
 end
 
 showAddRuleView = function()
@@ -8249,7 +8390,7 @@ ns.AuraPresetUI.beginCreation = function()
     creationView.backButton:Show()
     creationView.createAuraButton:Show()
 
-    for _, control in ipairs({ triggerLabel, triggerHelpButton, triggerInputBox, triggerPlaceholder, triggerAddButton, triggerStatus, triggerLegendLine, triggerScroll }) do
+    for _, control in ipairs({ triggerLabel, triggerHelpButton, triggerInputBox, triggerInputBox.bookButton, triggerPlaceholder, triggerAddButton, triggerStatus, triggerLegendLine, triggerScroll }) do
         control:SetParent(creationView.manualPanel)
         control:ClearAllPoints()
         control:Show()
@@ -8262,7 +8403,8 @@ ns.AuraPresetUI.beginCreation = function()
     triggerHelpButton:SetPoint("LEFT", triggerLabel, "RIGHT", 6, 0)
     triggerHelpButton:Show()
     triggerInputBox:SetPoint("TOPLEFT", creationView.manualPanel, "TOPLEFT", ns.Layout.FIELD_X, -13)
-    triggerInputBox:SetPoint("RIGHT", triggerAddButton, "LEFT", -8, 0)
+    triggerInputBox:SetPoint("RIGHT", triggerInputBox.bookButton, "LEFT", -8, 0)
+    triggerInputBox.bookButton:SetPoint("RIGHT", triggerAddButton, "LEFT", -6, 0)
     triggerInputBox:SetHeight(30)
     triggerPlaceholder:SetPoint("LEFT", triggerInputBox, "LEFT", 23, 0)
     triggerPlaceholder:SetPoint("RIGHT", triggerInputBox, "RIGHT", -8, 0)
@@ -8287,7 +8429,7 @@ ns.AuraPresetUI.finishCreation = function(restoreSelection)
     searchGeneration = searchGeneration + 1
     ns._Aura.cancelPartialSpellSearch()
     if searchPopup then searchPopup:Hide() end
-    for _, control in ipairs({ triggerLabel, triggerHelpButton, triggerInputBox, triggerPlaceholder, triggerAddButton, triggerStatus, triggerLegendLine, triggerScroll }) do
+    for _, control in ipairs({ triggerLabel, triggerHelpButton, triggerInputBox, triggerInputBox.bookButton, triggerPlaceholder, triggerAddButton, triggerStatus, triggerLegendLine, triggerScroll }) do
         control:SetParent(triggerPanel)
         control:ClearAllPoints()
     end
@@ -8532,13 +8674,16 @@ local function buildTriggerControls()
     triggerInputBox.searchIcon:SetSize(14, 14)
     triggerInputBox.searchIcon:SetTexture("Interface\\Common\\UI-Searchbox-Icon")
     triggerInputBox:SetMaxLetters(180)
-    triggerPlaceholder = createLabel(triggerPanel, "Spell ID recommended; name search may be incomplete", "GameFontDisableSmall")
+    triggerInputBox.bookButton = ns.spellSearch.createBookButton(triggerPanel, triggerInputBox)
+    triggerPlaceholder = createLabel(triggerPanel, "Spell name, ID, or spellbook link", "GameFontDisableSmall")
     triggerPlaceholder:SetPoint("LEFT", triggerInputBox, "LEFT", 23, 0)
     triggerPlaceholder:SetPoint("RIGHT", triggerInputBox, "RIGHT", -8, 0)
  triggerPlaceholder:SetJustifyH("LEFT")
  triggerPlaceholder:SetTextColor(0.46, 0.5, 0.58)
 triggerInputBox:SetScript("OnTextChanged", function(self)
     if editorLoading then return end
+    local linkID = ns.spellSearch.linkID(self:GetText())
+    if linkID then self:SetText(tostring(linkID)); return end
     searchGeneration = searchGeneration + 1
     ns._Aura.cancelPartialSpellSearch()
     triggerAddButton.nameSearch = nil
@@ -8546,6 +8691,7 @@ triggerInputBox:SetScript("OnTextChanged", function(self)
     triggerAddButton.selectedSearchResult = nil
     local generation = searchGeneration
     local query = trim(self:GetText())
+    searchPopup:Hide()
     triggerPlaceholder:SetShown(query == "")
     local ids, valid = parseSpellIDs(query)
     triggerAddButton:SetText(L(valid and #ids > 0 and "Add" or "Search"))
@@ -8604,15 +8750,7 @@ triggerInputBox:SetScript("OnEnterPressed", function(self)
         triggerAddButton:Click()
         return
     end
-    if searchPopup:IsShown() and searchRows[1] and searchRows[1].result then
-        if searchRows[1].result.confirmOnly then
-            triggerAddButton:Click()
-        else
-            addTriggerIDs({ searchRows[1].result.id })
-        end
-        return
-    end
-    self:ClearFocus()
+    if triggerAddButton:IsEnabled() then triggerAddButton:Click() end
 end)
 triggerInputBox:SetScript("OnEscapePressed", function(self)
     self:ClearFocus()
@@ -8669,20 +8807,10 @@ triggerAddButton:SetScript("OnClick", function()
         triggerStatus:SetTextColor(1, 0.35, 0.25)
         return
     end
-    local nameSearch = { query = query, rule = selectedAura(), generation = searchGeneration }
-    if C_Spell and C_Spell.GetSpellIDForSpellIdentifier then
-        local ok, spellID = pcall(C_Spell.GetSpellIDForSpellIdentifier, query)
-        if ok and isPublicNumber(spellID) then
-            nameSearch.id = spellID
-        else
-            nameSearch.failed = true
-        end
-    else
-        nameSearch.unavailable = true
-    end
-    triggerAddButton.nameSearch = nameSearch
-    triggerAddButton.exactResult = nil
     runTriggerSearch(searchGeneration)
+    local nameSearch = triggerAddButton.nameSearch
+    if not nameSearch then return end
+    nameSearch.explicit = true
     if not triggerAddButton.exactResult and not nameSearch.pending then
         ns.runPartialSpellSearch(query, nameSearch.rule, searchGeneration, false)
     end
@@ -9776,9 +9904,36 @@ local function buildMessageControls()
     itemSourceText:SetJustifyH("RIGHT")
     itemSourceText:SetPoint("TOPRIGHT", readyPanel.frame, "TOPRIGHT", ns.Layout.RIGHT, -12)
     itemSourceText:SetWidth(300)
-    auraEditor.skillTriggerLabel = createLabel(triggerPanel, "Trigger", "WoWraVoxFontNormalSmall")
-    auraEditor.skillTriggerDropdown = CreateFrame("Frame", nil, triggerPanel, "UIDropDownMenuTemplate")
-    ns.Layout.setDropdownWidth(auraEditor.skillTriggerDropdown, 180)
+    auraEditor.skillSpellLabel = createLabel(triggerPanel, "Spell", "WoWraVoxFontNormalSmall")
+    auraEditor.skillSpellText = createLabel(triggerPanel, "", "WoWraVoxFontHighlightSmall")
+    auraEditor.skillSpellText:SetJustifyH("LEFT")
+    auraEditor.skillSpellText:SetWordWrap(false)
+    auraEditor.skillChangeSpell = CreateFrame("Button", nil, triggerPanel, "UIPanelButtonTemplate")
+    auraEditor.skillChangeSpell:SetSize(136, 30)
+    auraEditor.skillChangeSpell:SetText(L("Change spell"))
+    auraEditor.skillChangeSpell:SetScript("OnClick", function()
+        local rule = selectedSkill()
+        if not rule then return end
+        saveDetails()
+        addRuleMode = true
+        updateDetails()
+        ns.BeginSkillSelection(rule)
+    end)
+    ns.Skin.Register(auraEditor.skillChangeSpell, "button")
+    local skillTriggerPanel = CreateFrame("Frame", nil, auraEditor, "BackdropTemplate")
+    auraEditor.skillTriggerPanel = skillTriggerPanel
+    stylePanel(skillTriggerPanel, 0.07, 0.075, 0.085)
+    skillTriggerPanel:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", 8, 0)
+    skillTriggerPanel:SetPoint("TOPRIGHT", auraEditor, "TOPRIGHT", -8, 0)
+    skillTriggerPanel:Hide()
+    local skillTriggerLabel = createLabel(skillTriggerPanel, "Trigger", "WoWraVoxFontNormalSmall")
+    skillTriggerLabel:SetPoint("TOPLEFT", skillTriggerPanel, "TOPLEFT", ns.Layout.PAD, -22)
+    auraEditor.skillTriggerDropdown = CreateFrame("Frame", nil, skillTriggerPanel, "UIDropDownMenuTemplate")
+    ns.Layout.placeDropdown(auraEditor.skillTriggerDropdown, skillTriggerPanel, ns.Layout.FIELD_X, -13, 220)
+    skillTriggerPanel.hint = createLabel(skillTriggerPanel, "", "WoWraVoxFontHighlightSmall")
+    skillTriggerPanel.hint:SetPoint("TOPLEFT", skillTriggerPanel, "TOPLEFT", ns.Layout.PAD, -48)
+    skillTriggerPanel.hint:SetJustifyH("LEFT")
+    skillTriggerPanel.hint:SetWordWrap(true)
     UIDropDownMenu_Initialize(auraEditor.skillTriggerDropdown, function(menu, level)
         local hasCharges = selectedSkillRule and ns.SkillTracking.HasCharges(selectedSkillRule.spellID)
         for _, choice in ipairs(ns.SkillTracking.triggerTypes) do
@@ -9795,13 +9950,14 @@ local function buildMessageControls()
             end
             info.func = function()
                 if not selectedSkill() then CloseDropDownMenus(); return end
+                saveDetails()
                 selectedSkillRule.triggerType = selectedChoice.value
                 ns.SkillTracking.ResetRule(selectedSkillRule)
                 UIDropDownMenu_SetSelectedValue(auraEditor.skillTriggerDropdown, selectedChoice.value)
                 UIDropDownMenu_SetText(auraEditor.skillTriggerDropdown, L(selectedChoice.label))
-                auraEditor.skillLearningStatus:SetText(L(ns.SkillTracking.GetTriggerDescription(selectedChoice.value)))
                 scanSkillRules()
                 CloseDropDownMenus()
+                layoutSharedEditor(false)
             end
             UIDropDownMenu_AddButton(info, level)
         end
@@ -9811,14 +9967,12 @@ local function buildMessageControls()
     auraEditor.skillLearnButton:SetSize(ns.Layout.BUTTON_W, 30)
     auraEditor.skillLearnButton:SetText(L("Learn"))
     auraEditor.skillLearnButton:SetScript("OnClick", function()
+        local rule = selectedAura()
+        if not rule then return end
         if ns.SkillTracking.learning then
             ns.SkillTracking.StopLearning()
-        elseif selectedAura() then
-            if not ns.SkillTracking.StartAuraLearning(selectedAura()) then
-                setStatus(L("Select an aura rule with at least one spell ID before learning."), true)
-            end
-        elseif not ns.SkillTracking.StartLearning(selectedSkill()) then
-            setStatus(L("Select a valid spell rule before learning."), true)
+        elseif not ns.SkillTracking.StartAuraLearning(rule) then
+            setStatus(L("Select an aura rule with at least one spell ID before learning."), true)
         end
     end)
     ns.Skin.Register(auraEditor.skillLearnButton, "button")
@@ -9828,6 +9982,11 @@ local function buildMessageControls()
         if not auraEditor.skillLearnButton then return end
         local active = session and (session.phase == "waiting" or session.phase == "observing")
         auraEditor.skillLearnButton:SetText(L(active and "Stop" or "Learn"))
+        if selectedAura() and not addRuleMode and auraEditor.activeSection == "sources" then
+            local showProgress = active and session.rule == selectedAura()
+            auraEditor.skillLearningStatus:SetShown(showProgress == true)
+            triggerStatus:SetShown(not showProgress)
+        end
         if session and session.phase == "waiting" then
             auraEditor.skillLearningStatus:SetText(string.format(L("Cast %s within %d seconds."), session.spellName, remaining or math.max(1, math.ceil(session.deadline - GetTime()))))
         elseif session and session.phase == "observing" then
@@ -10024,11 +10183,14 @@ local function styleCreationOption(button, iconPath, title, description, y, pare
     creationView:layoutOptions()
 
     skillSearchBox = createEditBox(creationView, 330, 24)
-    skillSearchBox:SetPoint("TOP", creationView, "TOP", 0, -60)
-    skillSearchBox:SetMaxLetters(120)
+    skillSearchBox:SetPoint("TOPLEFT", creationView, "TOPLEFT", ns.Layout.PAD, -68)
+    skillSearchBox:SetMaxLetters(240)
     skillSearchBox:Hide()
-    skillSearchStatus = createLabel(creationView, "Type a spell name or ID from your spellbook.", "WoWraVoxFontNormalSmall")
-    skillSearchStatus:SetPoint("TOPLEFT", creationView, "TOPLEFT", ns.Layout.PAD, -92)
+    skillSearchBox.bookButton = ns.spellSearch.createBookButton(creationView, skillSearchBox)
+    skillSearchBox.bookButton:SetPoint("LEFT", skillSearchBox, "RIGHT", 8, 0)
+    skillSearchBox.bookButton:Hide()
+    skillSearchStatus = createLabel(creationView, "Enter a spell name or ID, or Shift-click in the spellbook.", "WoWraVoxFontNormalSmall")
+    skillSearchStatus:SetPoint("TOPLEFT", creationView, "TOPLEFT", ns.Layout.PAD, -46)
     skillSearchStatus:SetPoint("RIGHT", creationView, "RIGHT", ns.Layout.RIGHT, 0)
     skillSearchStatus:SetJustifyH("LEFT")
     skillSearchStatus:SetTextColor(0.72, 0.78, 0.86)
@@ -10042,7 +10204,7 @@ local function styleCreationOption(button, iconPath, title, description, y, pare
     skillSearchPopup:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
     skillSearchPopup:SetBackdropColor(0.045, 0.05, 0.065, 0.99)
     skillSearchPopup:SetBackdropBorderColor(0.57, 0.45, 0.22, 1)
-    skillSearchPopup.empty = createLabel(skillSearchPopup, "No spellbook matches.", "WoWraVoxFontHighlightSmall")
+    skillSearchPopup.empty = createLabel(skillSearchPopup, "No matching spells.", "WoWraVoxFontHighlightSmall")
     skillSearchPopup.empty:SetPoint("CENTER")
     for index = 1, 6 do
         local row = CreateFrame("Button", nil, skillSearchPopup)
@@ -10057,27 +10219,38 @@ local function styleCreationOption(button, iconPath, title, description, y, pare
     skillSearchPopup:Hide()
 
     skillSearchBox:SetScript("OnTextChanged", function(self)
+        local linkID = ns.spellSearch.linkID(self:GetText())
+        if linkID then self:SetText(tostring(linkID)); return end
         local query = trim(self:GetText())
         skillSearchGeneration = skillSearchGeneration + 1
         local generation = skillSearchGeneration
+        skillSearchPopup:Hide()
         if query == "" then
-            skillSearchPopup:Hide()
+            skillSearchStatus:SetText(L("Enter a spell name or ID, or Shift-click in the spellbook."))
             return
         end
         C_Timer.After(0.15, function()
-            if generation == skillSearchGeneration and skillSearchBox:IsShown()
-                and trim(skillSearchBox:GetText()) == query then
-                runSkillSearch(generation)
-            end
+            runSkillSearch(generation)
         end)
     end)
-    skillSearchBox:SetScript("OnEnterPressed", function(self)
-        if skillSearchPopup:IsShown() and skillSearchRows[1] then
-            selectSkillSearchResult(skillSearchRows[1].result)
+    skillSearchBox:SetScript("OnEnterPressed", function()
+        local results, pending = runSkillSearch()
+        if results then
+            local result = ns.spellSearch.enterResult(results, pending)
+            if result then
+                selectSkillSearchResult(result)
+            elseif #results > 1 then
+                skillSearchStatus:SetText(L("Several spells match. Choose a result."))
+            end
         end
     end)
-    skillSearchBox:SetScript("OnEscapePressed", resetSkillCreationSearch)
-    creationView.skillButton:SetScript("OnClick", function()
+    skillSearchBox:SetScript("OnEscapePressed", function()
+        if creationView.replaceSkill then ns.CancelAddRuleView() else resetSkillCreationSearch() end
+    end)
+    function ns.BeginSkillSelection(replacement)
+        resetSkillCreationSearch()
+        creationView.replaceSkill = replacement
+        if replacement then creationView.heading:SetText(L("Change spell")) end
         creationView.auraButton:Hide()
         creationView.itemButton:Hide()
         creationView.skillButton:Hide()
@@ -10085,9 +10258,24 @@ local function styleCreationOption(button, iconPath, title, description, y, pare
         creationView.classPresetPanel:Hide()
         creationView.classDivider:Hide()
         skillSearchBox:Show()
+        skillSearchBox.bookButton:Show()
         skillSearchStatus:Show()
         skillSearchBox:SetFocus()
-    end)
+    end
+    for _, input in ipairs({ triggerInputBox, skillSearchBox }) do
+        input:HookScript("OnHide", function(self)
+            if ns.spellSearch.bookInput == self then ns.spellSearch.endBookSelection() end
+        end)
+    end
+    if ChatFrameUtil and ChatFrameUtil.InsertLink and hooksecurefunc then
+        hooksecurefunc(ChatFrameUtil, "InsertLink", function(link)
+            local accepted = ns.spellSearch.acceptLink(link, ns.spellSearch.bookInput, triggerInputBox, skillSearchBox)
+            if not accepted then return end
+            ns.spellSearch.endBookSelection()
+            if accepted == triggerInputBox then runTriggerSearch() else runSkillSearch() end
+        end)
+    end
+    creationView.skillButton:SetScript("OnClick", function() ns.BeginSkillSelection() end)
     creationView.cancelButton = CreateFrame("Button", nil, creationView, "UIPanelButtonTemplate")
 creationView.cancelButton:SetSize(100, 26)
 creationView.cancelButton:SetPoint("BOTTOMRIGHT", creationView, "BOTTOMRIGHT", -12, 10)
@@ -10115,6 +10303,7 @@ end)
     ns.Skin.Register(creationView.createAuraButton, "button")
     creationView:HookScript("OnHide", function()
         if ns.AuraPresetUI.creationActive then ns.AuraPresetUI.finishCreation(true) end
+        if creationView.replaceSkill then resetSkillCreationSearch() end
     end)
 creationView:Hide()
 
@@ -10697,7 +10886,7 @@ addHelpTooltip(testExpireButton, "Test notification", "Preview this message with
 addHelpTooltip(readyMessageBox, "Ready notification", "Message spoken when the observed item cooldown is ready.")
 addHelpTooltip(testItemButton, "Test notification", "Preview this message with the selected voice and volume.")
 addHelpTooltip(auraEditor.skillTriggerDropdown, "Spell trigger", "Choose a spell cooldown, charge, or successful cast event to monitor.")
-addHelpTooltip(auraEditor.skillLearnButton, "Learning Mode", "For spell rules, observe the cast and cooldown. For aura rules, observe aura IDs and Cooldown Manager visibility for 20 seconds.")
+addHelpTooltip(auraEditor.skillLearnButton, "Learning Mode", "Observe aura IDs and Cooldown Manager visibility for 20 seconds.")
 addHelpTooltip(voiceDropdown.Button or voiceDropdown, "Voice", "Select the voice for this rule.")
 addHelpTooltip(volumeSlider, "Volume", "Set the speech volume from 0 to 100.")
 addHelpTooltip(auraEditor.speedSlider, "Speech speed", "Set the speech speed from 100% to 200%.")
@@ -11985,6 +12174,7 @@ function ns.onEvent(self, event, ...)
         if optionsFrame:IsShown() then
             refreshList()
             updateDetails()
+            runSkillSearch()
             if triggerInputBox and triggerInputBox:IsShown() then
                 local query = trim(triggerInputBox:GetText())
                 local nameSearch = triggerAddButton and triggerAddButton.nameSearch
@@ -11994,7 +12184,7 @@ function ns.onEvent(self, event, ...)
                 if searchStillCurrent or (triggerInputBox:HasFocus() and (query:match("^%d+$") or #query >= 3)) then
                     runTriggerSearch()
                 end
-                if searchStillCurrent and nameSearch and nameSearch.id == spellID and not nameSearch.pending
+                if searchStillCurrent and nameSearch and nameSearch.explicit and nameSearch.id == spellID and not nameSearch.pending
                     and not (triggerAddButton and triggerAddButton.exactResult) and not ns.spellSearch.partial then
                     ns.runPartialSpellSearch(query, nameSearch.rule, searchGeneration, false)
                 end

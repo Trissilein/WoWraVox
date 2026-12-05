@@ -2982,6 +2982,104 @@ do
         WoWraVoxDB = saved.db
     end
 
+    do
+        local oldDB, resetRule, hasCharges, stopRule = WoWraVoxDB, ns.SkillTracking.ResetRule,
+            ns.SkillTracking.HasCharges, ns.cooldownStopRule
+        local reset, stopped = 0, 0
+        local oldSpell = { id = "spell-1", spellID = 10, name = "Custom name", triggerType = "chargeGained",
+            readyMessage = "Ready", voiceID = 7, specIDs = { 66 } }
+        local otherSpell = { id = "spell-2", spellID = 20 }
+        WoWraVoxDB = { skills = { oldSpell, otherSpell } }
+        ns.SkillTracking.ResetRule = function(rule) if rule == oldSpell then reset = reset + 1 end end
+        ns.SkillTracking.HasCharges = function(id) return id == 30 end
+        ns.cooldownStopRule = function(rule) if rule == oldSpell then stopped = stopped + 1 end end
+        check("replacing a spell rejects a duplicate in the same profile",
+            not ns.ReplaceSkillSource(oldSpell, { id = 20, name = "Other" }, "Original")
+            and oldSpell.spellID == 10 and reset == 0)
+        check("replacing a spell preserves rule identity, outputs, voice, spec and a compatible trigger",
+            ns.ReplaceSkillSource(oldSpell, { id = 30, name = "Replacement", icon = 130 }, "Original")
+            and #WoWraVoxDB.skills == 2 and oldSpell.id == "spell-1" and oldSpell.spellID == 30
+            and oldSpell.icon == 130 and oldSpell.name == "Custom name" and oldSpell.readyMessage == "Ready"
+            and oldSpell.voiceID == 7 and oldSpell.specIDs[1] == 66 and oldSpell.triggerType == "chargeGained"
+            and reset == 1 and stopped == 1)
+        oldSpell.name = "Replacement"
+        check("replacing an auto-named spell updates its label and falls back when charges are unavailable",
+            ns.ReplaceSkillSource(oldSpell, { id = 40, name = "Cooldown Spell" }, "Replacement")
+            and oldSpell.name == "Cooldown Spell" and oldSpell.triggerType == "cooldown")
+        WoWraVoxDB, ns.SkillTracking.ResetRule, ns.SkillTracking.HasCharges, ns.cooldownStopRule =
+            oldDB, resetRule, hasCharges, stopRule
+    end
+
+    do
+        local oldSpell, oldBook, oldEnum, oldChat = C_Spell, C_SpellBook, Enum, ChatFrameUtil
+        local oldFocus = GetCurrentKeyBoardFocus
+        local search = ns.spellSearch
+        local link = "|cff71d5ff|Hspell:92001:0|h[Test Blessing]|h|r"
+        local data = { [92001] = "Test Blessing", [920012] = "Test Blessing", [92002] = "Test Blessing II" }
+        local requested, chatOpen = nil, false
+        C_Spell = {
+            GetSpellInfo = function(id)
+                if data[id] then return { name = data[id], spellID = id } end
+            end,
+            GetSpellIDForSpellIdentifier = function(name)
+                return name == "Test Blessing" and 92001 or nil
+            end,
+            RequestLoadSpellData = function(id) requested = id end,
+        }
+        Enum = { SpellBookSpellBank = { Player = 0 } }
+        C_SpellBook = {
+            GetNumSpellBookSkillLines = function() return 1 end,
+            GetSpellBookSkillLineInfo = function() return { itemIndexOffset = 0, numSpellBookItems = 2 } end,
+            GetSpellBookItemType = function(slot) return 1, nil, slot == 1 and 920012 or 92002 end,
+            GetSpellBookItemName = function(slot) return slot == 1 and data[920012] or data[92002] end,
+        }
+        check("spell hyperlinks preserve the exact ID and reject item links, multiple links and invalid IDs",
+            search.linkID(link) == 92001 and search.linkID("|Hspell:92002|h[Test Blessing II]|h") == 92002
+            and not search.linkID(link .. link) and not search.linkID("|Hitem:92001|h[Item]|h")
+            and not search.linkID("|Hspell:2147483648|h[Invalid]|h"))
+        local results = search.skillResults("92001")
+        check("a numeric cooldown lookup finds an ID outside the spellbook and ignores partial IDs",
+            #results == 1 and search.enterResult(results).id == 92001)
+        results = search.skillResults(link)
+        check("a pasted link selects one exact cooldown spell", #results == 1 and results[1].id == 92001)
+        results = search.skillResults("Test Blessing")
+        check("same-name cooldown variants require a choice",
+            #results == 3 and results[1].id == 92001 and results[2].id == 920012 and not search.enterResult(results))
+        results = search.skillResults("Test Blessing II")
+        check("Enter accepts an unambiguous exact match", search.enterResult(results).id == 92002)
+        local pending
+        results, pending = search.skillResults("92003")
+        check("uncached spell waits for data", pending and requested == 92003 and not search.enterResult(results, pending))
+        data[92003] = "Loaded Spell"
+        results, pending = search.skillResults("92003")
+        check("refreshing after data loads displays the requested spell", not pending and search.enterResult(results).id == 92003)
+
+        ChatFrameUtil = { GetActiveWindow = function() return chatOpen end }
+        local function input(visible, focused)
+            return {
+                IsVisible = function() return visible end,
+                HasFocus = function() return focused end,
+                SetFocus = function() focused = true end,
+                SetText = function(self, value) self.value = value end,
+            }
+        end
+        local aura, skill = input(true, true), input(false, false)
+        GetCurrentKeyBoardFocus = function() return aura end
+        check("shift-click routes to the focused visible aura field",
+            search.acceptLink(link, nil, aura, skill) == aura and aura.value == "92001" and not skill.value)
+        aura, skill = input(false, false), input(true, false)
+        GetCurrentKeyBoardFocus = function() return nil end
+        check("spellbook button keeps the visible cooldown field armed after focus moves to the book",
+            search.acceptLink(link, skill, aura, skill) == skill and skill.value == "92001")
+        chatOpen = true
+        check("Blizzard chat keeps priority even while a spell field is armed", not search.acceptLink(link, skill, aura, skill))
+        chatOpen = false
+        check("a hidden spell field cannot receive an armed link",
+            not search.acceptLink(link, aura, aura, input(false, false)))
+        C_Spell, C_SpellBook, Enum, ChatFrameUtil = oldSpell, oldBook, oldEnum, oldChat
+        GetCurrentKeyBoardFocus = oldFocus
+    end
+
     -- Generic stack thresholds are per aura instance, silent on baseline, and only accept fresh CDM counts.
     do
         local oldDB, oldQueue, oldNow = WoWraVoxDB, ns._Aura.queueTTS, now
