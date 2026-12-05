@@ -693,6 +693,7 @@ function ns.newScreenProfile(enabled, text)
         font = SCREEN_FONT_CHOICES[1].key,
         size = 32,
         style = "SOFT_SHADOW",
+        animation = "pop",
         color = ns.copyScreenColor(),
         anchor = ns.copyScreenAnchor(),
     }
@@ -828,6 +829,20 @@ function ns.getScreenSizeValue(value)
     return 32
 end
 
+ns.screenAnimationChoices = {
+    { key = "pop", label = "Pop", duration = 0.18 },
+    { key = "rise", label = "Rise in", duration = 0.20 },
+    { key = "fade", label = "Fade in", duration = 0.18 },
+    { key = "none", label = "No animation" },
+}
+
+function ns.getScreenAnimationChoice(key)
+    for _, choice in ipairs(ns.screenAnimationChoices) do
+        if choice.key == key then return choice end
+    end
+    return ns.screenAnimationChoices[1]
+end
+
 function ns.normalizeScreenProfile(raw, fallbackEnabled, fallbackText, settings)
     local profile = type(raw) == "table" and raw or {}
     settings = type(settings) == "table" and settings or (type(WoWraVoxDB) == "table" and WoWraVoxDB.settings) or {}
@@ -841,6 +856,7 @@ function ns.normalizeScreenProfile(raw, fallbackEnabled, fallbackText, settings)
     profile.font = ns.getScreenFontChoiceByKey(profile.font or settings.screenFont).key
     profile.size = ns.getScreenSizeValue(profile.size or settings.screenSize)
     profile.style = ns.getScreenStyleChoice(profile.style).key
+    profile.animation = ns.getScreenAnimationChoice(profile.animation).key
     profile.color = ns.copyScreenColor(profile.color)
     profile.anchor = ns.copyScreenAnchor(profile.anchor or settings.screenAnchor)
     return profile
@@ -2447,6 +2463,47 @@ function ns.getScreenFrame(rule, eventKey)
     return frame
 end
 
+function ns.stopScreenEntrance(frame)
+    if frame.entrance then
+        frame.entrance:Stop()
+        frame.entrance = nil
+    end
+end
+
+function ns.playScreenEntrance(frame, key)
+    ns.stopScreenEntrance(frame)
+    local choice = ns.getScreenAnimationChoice(key)
+    if not choice.duration or not frame.CreateAnimationGroup then return end
+    frame.entrances = frame.entrances or {}
+    local group = frame.entrances[choice.key]
+    local reverse = choice.key == "rise"
+    if not group then
+        group = frame:CreateAnimationGroup()
+        local alpha = group:CreateAnimation("Alpha")
+        -- Reverse the native translation to end at the saved anchor without changing its layout.
+        alpha:SetFromAlpha(reverse and 1 or 0.55)
+        alpha:SetToAlpha(reverse and 0.55 or 1)
+        alpha:SetDuration(choice.duration)
+        alpha:SetSmoothing(reverse and "IN" or "OUT")
+        if reverse then
+            local slide = group:CreateAnimation("Translation")
+            slide:SetOffset(0, -14)
+            slide:SetDuration(choice.duration)
+            slide:SetSmoothing("IN")
+        elseif choice.key == "pop" then
+            local scale = group:CreateAnimation("Scale")
+            scale:SetOrigin("CENTER", 0, 0)
+            scale:SetScaleFrom(0.88, 0.88)
+            scale:SetScaleTo(1, 1)
+            scale:SetDuration(choice.duration)
+            scale:SetSmoothing("OUT")
+        end
+        frame.entrances[choice.key] = group
+    end
+    frame.entrance = group
+    group:Play(reverse)
+end
+
 function ns.setScreenAnchorUnlocked(frame, unlocked)
     if unlocked then
         if ns.screenAnchorTarget and ns.screenAnchorTarget ~= frame then
@@ -2458,6 +2515,7 @@ function ns.setScreenAnchorUnlocked(frame, unlocked)
         end
         ns.screenAnchorTarget = frame
         ns.screenAnchorUnlocked = true
+        ns.stopScreenEntrance(frame)
         frame:EnableMouse(true)
         frame.anchorBorder:Show()
         local profile = ns.getRuleScreenProfile(frame.rule, frame.eventKey)
@@ -2495,6 +2553,7 @@ function ns.releaseScreenFrame(frame)
     if not frame or frame.pooled then return end
     frame.generation = (frame.generation or 0) + 1
     frame.active = false
+    ns.stopScreenEntrance(frame)
     frame:SetScript("OnUpdate", nil)
     frame:SetScript("OnDragStart", nil)
     frame:SetScript("OnDragStop", nil)
@@ -2538,9 +2597,13 @@ function ns.showScreenText(rule, eventKey, message, force, spellID)
     ns.fitScreenFrame(frame) -- fits the frame to the text
     ns.positionScreenFrame(frame, profile)
     frame:Show()
+    if not (ns.screenAnchorUnlocked and ns.screenAnchorTarget == frame) then
+        ns.playScreenEntrance(frame, profile.animation)
+    end
     C_Timer.After(3, function()
         if frame.generation == generation then
             frame.active = false
+            ns.stopScreenEntrance(frame)
             if not (ns.screenAnchorUnlocked and ns.screenAnchorTarget == frame) then frame:Hide() end
         end
     end)
@@ -2554,6 +2617,7 @@ function ns.hideScreenTextPreview(rule, eventKey)
     if not frame then return end
     frame.generation = (frame.generation or 0) + 1
     frame.active = false
+    ns.stopScreenEntrance(frame)
     if not (ns.screenAnchorUnlocked and ns.screenAnchorTarget == frame) then frame:Hide() end
 end
 
@@ -5683,6 +5747,14 @@ local function layoutScreenRow(row, parent, y, cols)
     row.iconButton:ClearAllPoints()
     row.iconButton:SetPoint("TOPLEFT", parent, "TOPLEFT", cols.col1 + 198, iconRow - 2)
     row.iconButton:SetSize(132, 30)
+    local iconEnabled = row.iconEnabled:GetChecked() == true or row.iconEnabled:GetChecked() == 1
+    local bottom = textEnabled and (cols.compact and 102 or 69) or 30
+    if iconEnabled then bottom = math.max(bottom, y - iconRow + 33) end
+    local animationY = y - bottom - 4
+    row.animationLabel:ClearAllPoints()
+    row.animationLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", ns.Layout.ROW_X, animationY - 9)
+    ns.Layout.placeDropdown(row.animation, parent, cols.col1, animationY, math.min(200, cols.right - cols.col1))
+    return -y + ((textEnabled or iconEnabled) and bottom + 34 or 24)
 end
 
 local function showScreenRow(row, shown)
@@ -5704,28 +5776,21 @@ local function showScreenRow(row, shown)
     row.iconMode:SetShown(iconDetails)
     row.iconButton:SetShown(iconDetails)
     row.anchor:SetShown(outputDetails)
+    row.animation:SetShown(outputDetails)
+    row.animationLabel:SetShown(outputDetails)
 end
 
 local function layoutNotificationPanel(panel, y)
     local frame = panel.frame
     local frameWidth = math.max(1, auraEditor:GetWidth() - 16)
     local cols = ns.Layout.getColumns(frameWidth)
-    local screenChecked = panel.screen.enabled:GetChecked()
-    local iconChecked = panel.screen.iconEnabled:GetChecked()
-    local textEnabled = screenChecked == true or screenChecked == 1
-    local iconEnabled = iconChecked == true or iconChecked == 1
     local combatOffset = 0 -- the combat hint lives in the category tooltip now (no extra text row)
     local screenY = -112 - combatOffset
     if panel.warningPercent then screenY = screenY - 36 end
     frame:ClearAllPoints()
     frame:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", 8, y)
     frame:SetPoint("TOPRIGHT", auraEditor, "TOPRIGHT", -8, y)
-    local lowestControl = math.max(43 + 24, 78 + combatOffset + 24, -screenY + 24)
-    if textEnabled then lowestControl = math.max(lowestControl, -screenY + (cols.compact and 68 + 32 or 36 + 30)) end
-    if iconEnabled then
-        local iconOffset = cols.compact and (textEnabled and 104 or 36) or 68
-        lowestControl = math.max(lowestControl, -screenY + iconOffset + 32)
-    end
+    local lowestControl = layoutScreenRow(panel.screen, frame, screenY, cols)
     local expanded = ns.Layout.isPanelExpanded(panel)
     frame:SetHeight(expanded and lowestControl + 12 or 34)
     panel.heading:ClearAllPoints()
@@ -5767,7 +5832,6 @@ local function layoutNotificationPanel(panel, y)
     panel.soundTest:ClearAllPoints()
     panel.soundTest:SetPoint("TOPRIGHT", frame, "TOPRIGHT", ns.Layout.RIGHT, -77 - combatOffset)
     panel.soundTest:SetSize(ns.Layout.BUTTON_W, 30)
-    layoutScreenRow(panel.screen, frame, screenY, cols)
     panel.ttsMessage:ClearAllPoints()
     panel.ttsMessage:SetHeight(30)
     panel.ttsMessage:SetPoint("TOPLEFT", frame, "TOPLEFT", ns.Layout.FIELD_X, -42)
@@ -7135,6 +7199,7 @@ local function saveScreenRowProfile(row, rule)
     profile.font = row.fontValue or profile.font
     profile.size = ns.getScreenSizeValue(row.sizeValue or profile.size)
     profile.style = ns.getScreenStyleChoice(row.styleValue or profile.style).key
+    profile.animation = ns.getScreenAnimationChoice(row.animation.screenValue or profile.animation).key
 end
 
 local function loadScreenRowProfile(row, rule)
@@ -7146,6 +7211,10 @@ local function loadScreenRowProfile(row, rule)
     row.font.screenValue = profile.font
     row.size.screenValue = tostring(profile.size)
     row.style.screenValue = profile.style
+    local animation = ns.getScreenAnimationChoice(profile.animation)
+    row.animation.screenValue = animation.key
+    UIDropDownMenu_SetSelectedValue(row.animation, animation.key)
+    UIDropDownMenu_SetText(row.animation, L(animation.label))
     row.frame = ns.getScreenFrame(rule, row.eventKey)
     UIDropDownMenu_SetSelectedValue(row.font, profile.font)
     UIDropDownMenu_SetText(row.font, L(ns.getScreenFontChoiceByKey(profile.font).key))
@@ -9005,6 +9074,11 @@ local function buildScreenRow(parent, labelText, y, eventKey)
             local profile = selectedRule() and ns.getRuleScreenProfile(selectedRule(), row.eventKey)
             if profile then profile.style = value; ns.applyScreenFrameStyle(row.frame, profile) end
         end)
+    row.animationLabel = createLabel(parent, "Animation", "WoWraVoxFontNormalSmall")
+    row.animation = createScreenChoiceDropdown(parent, 170, ns.screenAnimationChoices,
+        function(choice) return choice.key end,
+        function(choice) return L(choice.label) end,
+        saveDetails)
     row.color = CreateFrame("Button", nil, parent, "BackdropTemplate")
     row.color:SetSize(26, 26)
     row.color:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
@@ -10780,6 +10854,7 @@ local function wireScreenRow(row, helpText)
     addHelpTooltip(row.font, "Font", "Choose the font for this on-screen text.")
     addHelpTooltip(row.size, "Font size", "Choose the size for this on-screen text.")
     addHelpTooltip(row.style, "Style", "Choose the outline and shadow style for this on-screen text.")
+    addHelpTooltip(row.animation, "Animation", "Choose how this on-screen alert appears. Preview shows the selected animation.")
     addHelpTooltip(row.color, "Text color", "Choose the color for this on-screen text.")
     addHelpTooltip(row.anchor, "Anchor", "Unlock the on-screen text and drag it where you want it. A grid fills the screen and the text snaps to its lines (grid every 10 px) and to the centre lines; hold Shift to place it freely. Click again to lock.")
 end

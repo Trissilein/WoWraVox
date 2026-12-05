@@ -1464,6 +1464,21 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
             font.font = template
             return font
         end
+        function object:CreateAnimationGroup()
+            local group = { animations = {} }
+            function group:Play(reverse) self.playing, self.reverse = true, reverse end
+            function group:Stop() self.playing = false end
+            function group:CreateAnimation(kind)
+                local animation = {}
+                for _, name in ipairs({ "SetFromAlpha", "SetToAlpha", "SetDuration", "SetSmoothing",
+                    "SetOffset", "SetOrigin", "SetScaleFrom", "SetScaleTo" }) do
+                    animation[name] = function(self, ...) self[name .. "Args"] = { ... } end
+                end
+                self.animations[kind] = animation
+                return animation
+            end
+            return group
+        end
         return object
     end
     CreateFrame = function()
@@ -1478,7 +1493,7 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
     ns.screenFrames, ns.screenFramePool = {}, {}
     ns.getRuleScreenProfile = function(rule, eventKey)
         rule.screenProfiles = rule.screenProfiles or {}
-        rule.screenProfiles[eventKey] = { enabled = true, text = rule.id }
+        rule.screenProfiles[eventKey] = rule.screenProfiles[eventKey] or { enabled = true, text = rule.id }
         return rule.screenProfiles[eventKey]
     end
     ns.applyScreenFrameStyle = function() end
@@ -1502,11 +1517,18 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
     local oldShown = ns.showScreenText(rebound, "apply", "old")
     local oldHide = callbacks[1]
     local reboundFrame = ns.screenFrames[rebound] and ns.screenFrames[rebound].apply
+    local pop = reboundFrame.entrance
+    check("old screen profiles play the default pop with native alpha and scale",
+        pop.playing and pop.animations.Alpha and pop.animations.Scale.SetScaleFromArgs[1] == 0.88)
     ns.hideScreenFramesForRule(rebound)
-    local current = { id = "current", screenProfiles = { apply = { enabled = true, text = "new" } } }
+    check("releasing an animating frame stops its entrance", not pop.playing and not reboundFrame.entrance)
+    local current = { id = "current", screenProfiles = { apply = { enabled = true, text = "new", animation = "rise" } } }
     local newShown = ns.showScreenText(current, "apply", "new")
     local newHide = callbacks[2]
     local reusedFrame = ns.screenFrames[current] and ns.screenFrames[current].apply
+    local rise = reusedFrame.entrance
+    check("rise moves toward the anchor while fading", rise.playing and rise.reverse
+        and rise.animations.Translation.SetOffsetArgs[2] == -14)
     if oldHide then oldHide() end
     check("screen frames: stale hide callback cannot hide a rebound rule",
         oldShown and newShown and oldHide ~= nil and reusedFrame ~= nil and reusedFrame == reboundFrame
@@ -1518,7 +1540,20 @@ local realFontStyle, realFit = ns.applyScreenFontStyle, ns.fitScreenFrame
             tostring(reusedFrame and reusedFrame.active), tostring(reusedFrame and reusedFrame.shown) }, ","))
     if newHide then newHide() end
     check("screen frames: current hide callback still hides its own text",
-        newHide ~= nil and reusedFrame ~= nil and not reusedFrame.active and not reusedFrame.shown)
+        newHide ~= nil and reusedFrame ~= nil and not reusedFrame.active and not reusedFrame.shown and not rise.playing)
+    current.screenProfiles.apply.animation = "fade"
+    ns.showScreenText(current, "apply", "fade", true)
+    local fade = reusedFrame.entrance
+    check("fade uses only alpha and preview uses the same path", fade.playing and fade.animations.Alpha and not fade.animations.Scale)
+    current.screenProfiles.apply.animation = "none"
+    ns.showScreenText(current, "apply", "still")
+    check("no animation shows immediately and clears an earlier entrance",
+        reusedFrame.shown and not reusedFrame.entrance and not fade.playing)
+    current.screenProfiles.apply.animation = "pop"
+    ns.screenAnchorUnlocked, ns.screenAnchorTarget = true, reusedFrame
+    ns.showScreenText(current, "apply", "anchor", true)
+    check("unlocked anchor remains steady during preview", reusedFrame.shown and not reusedFrame.entrance)
+    ns.screenAnchorUnlocked, ns.screenAnchorTarget = false, nil
     check("screen frames: repeated rule/profile cycles allocate no replacement frames",
         created == 4 and #ns.screenFramePool == 0)
 
