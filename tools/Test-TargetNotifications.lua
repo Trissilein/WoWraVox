@@ -2556,8 +2556,10 @@ do
         UnitLevel = function() return 39 end
         SlashCmdList = {}
         local shown = 0
-        ns.showScreenText = function(_, _, text)
-            check("echo uses the existing screen output", text == "Switch Seals!")
+        ns.showScreenText = function(rule, eventKey, text)
+            check("echo uses the stack threshold screen output", text == "Switch Seals!" and eventKey == "stacksReached")
+            check("echo uses the restored stack anchor", ns.getRuleScreenProfile(rule, eventKey).anchor.x == 440
+                and ns.getRuleScreenProfile(rule, eventKey).anchor.y == 28)
             shown = shown + 1
         end
         WoWraVoxDB = { settings = {}, auras = {}, items = {}, skills = {} }
@@ -2607,7 +2609,8 @@ do
             and preset.stackThresholdEnabled and preset.stackThreshold == 3 and preset.stacksReachedEnabled
             and not preset.applyEnabled and not preset.screenProfiles.stacksReached.enabled
             and ns.SealEcho.GetOrCreateRule() == preset and #WoWraVoxDB.auras == 1)
-        local legacyScreen = { enabled = true, text = "Legacy screen", iconEnabled = true }
+        local legacyScreen = { enabled = true, text = "Legacy screen", iconEnabled = true,
+            anchor = { point = "CENTER", relativePoint = "CENTER", x = 440, y = 28 } }
         local legacyEcho = { presetID = "seal-echoes", echoExperimental = false,
             applyEnabled = true, applyMessage = "Legacy output", applySoundEnabled = true,
             applySoundMediaName = "Legacy tone", applySoundKitID = 4321, applySoundChannel = "SFX",
@@ -2619,10 +2622,17 @@ do
             and legacyEcho.stacksReachedEnabled == true and legacyEcho.stacksReachedMessage == "Legacy output"
             and legacyEcho.stacksReachedSoundEnabled == true and legacyEcho.stacksReachedSoundMediaName == "Legacy tone"
             and legacyEcho.stacksReachedSoundKitID == 4321 and legacyEcho.stacksReachedSoundChannel == "SFX"
-            and legacyEcho.screenProfiles.stacksReached == legacyScreen and legacyEcho.echoExperimental == false)
+            and legacyEcho.screenProfiles.stacksReached ~= legacyScreen
+            and legacyEcho.screenProfiles.stacksReached.anchor ~= legacyScreen.anchor
+            and legacyEcho.screenProfiles.stacksReached.anchor.x == 440 and legacyEcho.echoExperimental == false)
         legacyEcho.applyMessage = "Edited after migration"
         ns.SealEcho.MigrateRule(legacyEcho)
         check("legacy Echo output migration is idempotent", legacyEcho.stacksReachedMessage == "Legacy output")
+        preset.screenProfiles.apply = legacyScreen
+        preset.screenProfiles.stacksReached.anchor.y = 420
+        check("legacy Start position can be restored explicitly without changing the Start profile",
+            ns.SealEcho.UseStartPosition(preset) and preset.screenProfiles.stacksReached.anchor ~= legacyScreen.anchor
+            and preset.screenProfiles.stacksReached.anchor.x == 440 and not ns.SealEcho.GetStartPosition(preset))
         preset.screenProfiles.stacksReached.enabled = true -- screen output stays opt-in for the preset
         icon:RefreshApplications()
         count = 2; icon:RefreshApplications()

@@ -27,12 +27,44 @@ function Echo.IsPreset(rule)
     return rule ~= nil and rule.presetID == presetID
 end
 
+function Echo.GetStartPosition(rule)
+    if not Echo.IsPreset(rule) then return end
+    local profiles = rule.screenProfiles
+    local start = profiles and profiles.apply
+    local stacks = profiles and profiles.stacksReached
+    if not (start and stacks and start.enabled and start.anchor and stacks.anchor) then return end
+    local position, current = ns.copyScreenAnchor(start.anchor), ns.copyScreenAnchor(stacks.anchor)
+    if position.x ~= current.x or position.y ~= current.y
+        or position.point ~= current.point or position.relativePoint ~= current.relativePoint then
+        return position
+    end
+end
+
+function Echo.UseStartPosition(rule)
+    local position = Echo.GetStartPosition(rule)
+    if not position then return false end
+    rule.screenProfiles.stacksReached.anchor = position
+    return true
+end
+
+local function copyScreenProfile(profile)
+    local copy = {}
+    for key, value in pairs(profile) do copy[key] = value end
+    return ns.normalizeScreenProfile(copy)
+end
+
 function Echo.MigrateRule(rule)
     if not Echo.IsPreset(rule) then return false end
     if rule.stackThresholdEnabled == nil then rule.stackThresholdEnabled = true end
     if rule.stackThreshold == nil then rule.stackThreshold = 3 end
     if rule.stacksReachedMessage == "Switch seals!" then rule.stacksReachedMessage = defaultMessage end
-    if rule.echoStacksMigration == 1 then return true end
+    if rule.echoStacksMigration == 1 then
+        local profiles = rule.screenProfiles
+        if profiles and type(profiles.apply) == "table" and profiles.apply == profiles.stacksReached then
+            profiles.stacksReached = copyScreenProfile(profiles.apply)
+        end
+        return true
+    end
     for _, suffix in ipairs({ "Enabled", "Message", "SoundEnabled", "SoundMediaName", "SoundKitID", "SoundChannel",
         "ScreenEnabled", "ScreenText", "ScreenIconEnabled" }) do
         local oldKey, newKey = "apply" .. suffix, "stacksReached" .. suffix
@@ -46,7 +78,7 @@ function Echo.MigrateRule(rule)
     end
     rule.screenProfiles = type(rule.screenProfiles) == "table" and rule.screenProfiles or {}
     if type(rule.screenProfiles.stacksReached) ~= "table" then
-        rule.screenProfiles.stacksReached = type(rule.screenProfiles.apply) == "table" and rule.screenProfiles.apply
+        rule.screenProfiles.stacksReached = type(rule.screenProfiles.apply) == "table" and copyScreenProfile(rule.screenProfiles.apply)
             or ns.newScreenProfile(rule.applyScreenEnabled, rule.applyScreenText)
     end
     rule.echoStacksMigration = 1

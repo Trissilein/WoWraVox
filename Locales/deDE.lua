@@ -488,6 +488,7 @@ ns.Locales.deDE = {
     ["That spell already has a rule."] = "Für diesen Zauber gibt es bereits eine Regel.",
     ["Observe aura IDs and Cooldown Manager visibility for 20 seconds."] = "Beobachtet 20 Sekunden lang Aura-IDs und ihre Sichtbarkeit im Cooldown-Manager.",
     ["Time marks"] = "Zeitmarken", ["At stacks"] = "Bei Stapeln",
+    ["Use Start position"] = "Startposition übernehmen",
     ["Enable stack threshold"] = "Stapelgrenze aktivieren", ["stacks"] = "Stapel",
     ["%d stacks"] = "%d Stapel",
     ["Spellbook trigger"] = "Zauberbuch-Auslöser", ["Used"] = "Benutzt",

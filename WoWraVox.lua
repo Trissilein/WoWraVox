@@ -6666,7 +6666,8 @@ ns.Layout.restoreEditorState = function(rule)
     if not (rule and auraEditor) then return end
     local state = ns.Layout.editorState[rule]
     auraEditor.activeSection = state and state.section or "output"
-    auraEditor.outputTab = state and state.outputTab or (rule and rule.spellIDs and "timeMarks" or "ready")
+    local echo = ns.SealEcho and ns.SealEcho.IsPreset(rule)
+    auraEditor.outputTab = state and state.outputTab or (echo and "stacks" or rule.spellIDs and "timeMarks" or "ready")
     if rule and rule.spellIDs and auraEditor.outputTab ~= "stacks" then auraEditor.outputTab = "timeMarks" end
     if rule and not rule.spellIDs and auraEditor.outputTab ~= "used" then auraEditor.outputTab = "ready" end
     selectedMarkerKey = state and state.markerKey or "apply"
@@ -6698,6 +6699,7 @@ ns.Layout.layoutEditorFocus = function(isAura)
     local width = math.max(1, detailPanel:GetWidth())
     local viewportHeight = math.max(1, editorScroll:GetHeight())
     local rule = ns.Layout.currentRule()
+    local echo = isAura and ns.SealEcho and ns.SealEcho.IsPreset(rule)
     local section = auraEditor.activeSection or "sources"
     local isItem = selectedCategory == "items"
     local isSkill = selectedCategory == "skills"
@@ -6926,6 +6928,8 @@ ns.Layout.layoutEditorFocus = function(isAura)
     auraEditor.stackThresholdLabel:SetShown(section == "output" and isAura and auraEditor.outputTab == "stacks")
     auraEditor.stackThresholdBox:SetShown(section == "output" and isAura and auraEditor.outputTab == "stacks")
     auraEditor.stackCountLabel:SetShown(section == "output" and isAura and auraEditor.outputTab == "stacks")
+    auraEditor.echoStartPosition:SetShown(section == "output" and auraEditor.outputTab == "stacks"
+        and echo == true and ns.SealEcho.GetStartPosition(rule) ~= nil)
 
     local contentHeight = 0
     if section == "output" then
@@ -6937,6 +6941,10 @@ ns.Layout.layoutEditorFocus = function(isAura)
                 local key = ns.SelectedMarkerKey(rule)
                 panel = key == "apply" and panels.apply or key == "expire" and panels.expire or panels.beforeExpire
                 panelTop = timelineTop - timelineHeight - ns.Layout.GAP
+                if echo and key == "apply" then
+                    panel = nil
+                    contentHeight = -panelTop
+                end
             else
                 auraEditor.stackThresholdCheck:ClearAllPoints()
                 auraEditor.stackThresholdCheck:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", ns.Layout.PAD, -43)
@@ -10109,6 +10117,20 @@ local function buildMessageControls()
     local expirePanel = buildAuraNotificationPanel("expire", L("End"))
     buildAuraNotificationPanel("beforeExpire", L("Node"))
     local stacksReachedPanel = buildAuraNotificationPanel("stacksReached", L("At stacks"))
+    local echoStartPosition = CreateFrame("Button", nil, auraEditor, "UIPanelButtonTemplate")
+    echoStartPosition:SetSize(170, 24)
+    echoStartPosition:SetPoint("TOPRIGHT", auraEditor, "TOPRIGHT", ns.Layout.RIGHT, -43)
+    echoStartPosition:SetText(L("Use Start position"))
+    echoStartPosition:Hide()
+    echoStartPosition:SetScript("OnClick", function(self)
+        local rule = selectedAura()
+        if ns.SealEcho and ns.SealEcho.UseStartPosition(rule) then
+            ns.positionScreenFrame(ns.getScreenFrame(rule, "stacksReached"), rule.screenProfiles.stacksReached)
+            self:Hide()
+        end
+    end)
+    ns.Skin.Register(echoStartPosition, "button")
+    auraEditor.echoStartPosition = echoStartPosition
     local readyPanel = buildAuraNotificationPanel("ready", "Ready")
     local usedPanel = buildAuraNotificationPanel("used", L("Start"))
     stacksReachedPanel.ttsTest:SetScript("OnClick", function()
