@@ -621,7 +621,8 @@ local pendingLearningCasts = {}
 
 local function sampleLearningCast(spellID, cast)
     if pendingLearningCasts[spellID] ~= cast then return end
-    if cast.revision ~= ns.SpellTiming.revision or not ns.SpellTiming.IsLearning() then
+    if cast.revision ~= ns.SpellTiming.revision or cast.learningRevision ~= ns.SpellTiming.learningRevision
+        or not ns.SpellTiming.IsLearning() then
         pendingLearningCasts[spellID] = nil
         return
     end
@@ -647,7 +648,7 @@ function tracking.OnCast(spellID, castGUID, rules)
     if not publicInteger(spellID) then return end
     -- Sample even before a rule exists. A newer cast or an older running cooldown is not this observation.
     if ns.SpellTiming.IsLearning() then
-        local cast = { at = GetTime(), revision = ns.SpellTiming.revision }
+        local cast = { at = GetTime(), revision = ns.SpellTiming.revision, learningRevision = ns.SpellTiming.learningRevision }
         pendingLearningCasts[spellID] = cast
         C_Timer.After(0.15, function() sampleLearningCast(spellID, cast) end)
     end

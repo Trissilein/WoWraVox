@@ -1,6 +1,6 @@
 local _, ns = ...
 
-local timing = { revision = 0 }
+local timing = { revision = 0, learningRevision = 0 }
 ns.SpellTiming = timing
 
 local observations, chargeStates, baseCooldowns = {}, {}, {}
@@ -28,13 +28,31 @@ function timing.SetLearningMode(mode)
     local db = database(true)
     if db and db.mode ~= mode then
         db.mode = mode
+        if mode == "off" then db.paused = nil end
         worldGeneration = worldGeneration + 1
+        timing.learningRevision = timing.learningRevision + 1
+        if timing.onLearningStateChanged then timing.onLearningStateChanged() end
     end
 end
 
-function timing.IsLearning()
+function timing.GetLearningState()
     local mode = timing.GetLearningMode()
-    return mode == "on" or mode == "checkpoint"
+    if mode ~= "on" and mode ~= "checkpoint" then return "off" end
+    return database().paused == true and "paused" or "active"
+end
+
+function timing.IsLearning()
+    return timing.GetLearningState() == "active"
+end
+
+function timing.ToggleLearningPause()
+    local state = timing.GetLearningState()
+    if state == "off" then return false end
+    database().paused = state == "active" or nil
+    worldGeneration = worldGeneration + 1
+    timing.learningRevision = timing.learningRevision + 1
+    if timing.onLearningStateChanged then timing.onLearningStateChanged() end
+    return true
 end
 
 local function positiveTime(value)
@@ -125,7 +143,7 @@ function timing.WorldEntered(instance, canReload, reload)
     local exitedDungeon = lastInstance == "party" and instance == "none"
     lastInstance = instance
     worldGeneration = worldGeneration + 1
-    if not exitedDungeon or not dirty or timing.GetLearningMode() ~= "checkpoint" then return end
+    if not exitedDungeon or not dirty or not timing.IsLearning() or timing.GetLearningMode() ~= "checkpoint" then return end
     local generation = worldGeneration
     local function checkpoint(attempt)
         if generation ~= worldGeneration or timing.GetLearningMode() ~= "checkpoint" then return end

@@ -3127,6 +3127,56 @@ do
         ns.fixedSpellTimings = oldFixed
     end
 
+    do
+        local oldProfiles, oldCreate, oldStub = WoWraVoxProfilesDB, CreateFrame, LibStub
+        local oldCompartment, oldShift, oldToggle = AddonCompartmentFrame, IsShiftKeyDown, ns.ToggleOptions
+        local oldChanged = ns.SpellTiming.onLearningStateChanged
+        local frame, brokerEntry, compartmentEntry, settingsClicks, shift = nil, nil, nil, 0, false
+        WoWraVoxProfilesDB = {}
+        CreateFrame = function()
+            frame = {
+                RegisterEvent = function() end,
+                UnregisterAllEvents = function() end,
+                SetScript = function(self, _, handler) self.event = handler end,
+            }
+            return frame
+        end
+        LibStub = function()
+            return { NewDataObject = function(_, _, entry) brokerEntry = entry; return entry end }
+        end
+        AddonCompartmentFrame = { RegisterAddon = function(_, entry) compartmentEntry = entry end }
+        IsShiftKeyDown = function() return shift end
+        ns.ToggleOptions = function() settingsClicks = settingsClicks + 1 end
+        loadLauncherFile()
+        frame.event()
+        local plainIcon = brokerEntry.icon
+        check("both launchers start with the regular logo before consent", plainIcon == compartmentEntry.icon)
+        shift = true
+        brokerEntry.OnClick(nil, "LeftButton")
+        check("shift-click cannot enable learning before consent", ns.SpellTiming.GetLearningMode() == nil)
+        ns.SpellTiming.SetLearningMode("checkpoint")
+        local activeIcon = brokerEntry.icon
+        check("both launchers show the active learning badge", activeIcon ~= plainIcon and activeIcon == compartmentEntry.icon)
+        compartmentEntry.func(nil, { buttonName = "LeftButton" })
+        local pausedIcon = brokerEntry.icon
+        check("pausing from the minimap menu syncs Titan and keeps checkpoint preference",
+            pausedIcon ~= plainIcon and pausedIcon ~= activeIcon and pausedIcon == compartmentEntry.icon
+            and ns.SpellTiming.GetLearningMode() == "checkpoint" and not ns.SpellTiming.IsLearning())
+        local lines = {}
+        brokerEntry.OnTooltipShow({ AddLine = function(_, text) lines[#lines + 1] = text end })
+        check("the paused tooltip explains how to resume", lines[2] == "Learning paused" and lines[3] == "Shift-click to resume learning")
+        brokerEntry.OnClick(nil, "LeftButton")
+        check("resuming from Titan updates the minimap without opening settings",
+            ns.SpellTiming.IsLearning() and brokerEntry.icon == activeIcon and compartmentEntry.icon == activeIcon and settingsClicks == 0)
+        shift = false
+        brokerEntry.OnClick(nil, "LeftButton")
+        compartmentEntry.func(nil, { buttonName = "LeftButton" })
+        check("regular click still opens settings on both launchers", settingsClicks == 2)
+        WoWraVoxProfilesDB, CreateFrame, LibStub = oldProfiles, oldCreate, oldStub
+        AddonCompartmentFrame, IsShiftKeyDown, ns.ToggleOptions = oldCompartment, oldShift, oldToggle
+        ns.SpellTiming.onLearningStateChanged = oldChanged
+    end
+
     -- Generic stack thresholds are per aura instance, silent on baseline, and only accept fresh CDM counts.
     do
         local oldDB, oldQueue, oldNow = WoWraVoxDB, ns._Aura.queueTTS, now

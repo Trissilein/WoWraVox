@@ -8,9 +8,6 @@
 ## IconTexture: Interface\AddOns\WoWraVox\Assets\WoWraVoxIcon.tga
 ## SavedVariables: WoWraVoxDB, WoWraVoxProfilesDB
 ## OptionalDeps: TrisLogs
-## AddonCompartmentFunc: WoWraVox_OnAddonCompartmentClick
-## AddonCompartmentFuncOnEnter: WoWraVox_OnAddonCompartmentEnter
-## AddonCompartmentFuncOnLeave: WoWraVox_OnAddonCompartmentLeave
 Locales/enUS.lua
 Locales/deDE.lua
 FlavorCamelot.lua

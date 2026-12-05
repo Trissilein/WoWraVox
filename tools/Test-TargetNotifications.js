@@ -43,6 +43,10 @@ const spellTiming = fs.readFileSync(path.join(root, "SpellTiming.lua"), "utf8").
   /^local _, ns = \.\.\.$/m,
   "local _, ns = addonName, addonNamespace",
 );
+const launcher = fs.readFileSync(path.join(root, "WoWraVoxLauncher.lua"), "utf8").replace(
+  /^local addonName, ns = \.\.\.$/m,
+  "local addonName, ns = addonName, addonNamespace",
+);
 const auraRun = fs.readFileSync(path.join(root, "AuraRun.lua"), "utf8").replace(
   /^local _, ns = \.\.\.$/m,
   "local _, ns = addonName, addonNamespace",
@@ -123,6 +127,9 @@ source,
   "end",
   "function loadTooltipFile()",
   tooltipModule,
+  "end",
+  "function loadLauncherFile()",
+  launcher,
   "end",
   "function loadSealEcho()",
   sealEcho,

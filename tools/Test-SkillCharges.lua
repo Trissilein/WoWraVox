@@ -577,6 +577,14 @@ do
     timing.WorldEntered("party", canReload, reload)
     advance(638)
     check("another world transition cancels the queued reload", reloads == 1)
+    timing.WorldEntered("none", canReload, reload)
+    timing.ToggleLearningPause()
+    advance(645)
+    check("pause cancels a queued dungeon checkpoint", reloads == 1 and timing.GetLearningState() == "paused")
+    local generation = timing.learningRevision
+    timing.ToggleLearningPause()
+    check("resume keeps the selected learning mode and invalidates pre-pause samples",
+        timing.IsLearning() and timing.GetLearningMode() == "checkpoint" and timing.learningRevision > generation)
     WoWraVoxProfilesDB, UnitGUID, GetBuildInfo, GetServerTime = oldProfiles, oldGUID, oldBuild, oldServerTime
     C_ClassTalents, C_Traits = oldClassTalents, oldTraits
     GetSpellBaseCooldown = oldBaseCooldown
