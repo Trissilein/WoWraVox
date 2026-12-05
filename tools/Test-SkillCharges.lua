@@ -484,6 +484,31 @@ do
     check("readable data after the estimate does not repeat Ready", #notices == 2)
 
     rule = beginConsecration()
+    cooldownData[61304] = "SECRET"
+    cooldownData[20923] = { startTime = 100, duration = 1, isEnabled = true, isOnGCD = true }
+    advance(100.2)
+    scan({ rule }, "PLAYER_REGEN_ENABLED")
+    cooldownData[20923] = nil
+    advance(101.2)
+    check("a one-second global cooldown outside the spell event cannot shorten Consecration", #notices == 1)
+    advance(108.01)
+    check("after the global cooldown the owned estimate still announces Ready once", #notices == 2)
+    cooldownData[61304] = nil
+
+    rule = beginConsecration()
+    C_Spell.GetSpellCooldownDuration = durationAPI
+    advance(100.4)
+    scan({ rule }, "CAST_COOLDOWN")
+    cooldownData[20923] = nil
+    advance(100.8)
+    check("a premature native callback with a readable zero cannot end an unconfirmed estimate",
+        finishRecharge(rule) and #notices == 1)
+    scan({ rule }, "SPELL_UPDATE_COOLDOWN")
+    check("a transient readable zero after casting leaves the estimate armed", #notices == 1)
+    advance(108.01)
+    check("the estimate announces once when it reaches the actual deadline", #notices == 2)
+
+    rule = beginConsecration()
     cooldownData[20923] = { startTime = 100, duration = 10, isEnabled = true, isOnGCD = false }
     advance(100.2)
     scan({ rule }, "SPELL_UPDATE_COOLDOWN")
@@ -494,6 +519,16 @@ do
     check("old estimated deadline cannot override the readable correction", #notices == 1)
     advance(110.01)
     check("corrected timer still covers data becoming hidden again", #notices == 2 and notices[2].cause == "offCooldown")
+
+    rule = beginConsecration()
+    cooldownData[20923] = { startTime = 100, duration = 5, isEnabled = true, isOnGCD = false }
+    advance(100.2)
+    scan({ rule }, "SPELL_UPDATE_COOLDOWN")
+    cooldownData[20923] = nil
+    advance(104.99)
+    check("a confirmed shorter cooldown is still tracked until its end", #notices == 1)
+    advance(105.01)
+    check("a verified cooldown can finish before the original estimate", #notices == 2 and notices[2].cause == "offCooldown")
 
     rule = beginConsecration()
     rule.enabled = false

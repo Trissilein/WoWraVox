@@ -182,9 +182,11 @@ function tracking.HasCharges(spellID)
 end
 
 local function matchesGlobalCooldown(cooldown, event)
-    if event == "SPELL_UPDATE_COOLDOWN" and cooldown.isOnGCD == true then return true end
-    if event == "SPELL_UPDATE_COOLDOWN" and cooldown.isOnGCD == false then return false end
     if cooldown.duration <= 0 then return false end
+    if event == "SPELL_UPDATE_COOLDOWN" and cooldown.isOnGCD ~= nil then return cooldown.isOnGCD end
+    -- Outside the cooldown event the flag can be stale. Treat a positive hint as ambiguous
+    -- and skip this reading until a fresh event can confirm that it is the spell's cooldown.
+    if cooldown.isOnGCD == true then return true end
     local gcdInfo, ok = readCooldown(61304)
     if not ok or gcdInfo.duration <= 0 or gcdInfo.startTime <= 0 then return false end
     return math.abs(cooldown.startTime - gcdInfo.startTime) <= 0.05
@@ -237,6 +239,10 @@ end
 local function isActiveCooldown(cooldown, now)
     return cooldown.isEnabled ~= false and cooldown.startTime > 0 and cooldown.duration > 0
         and cooldown.startTime + cooldown.duration > now + 0.12
+end
+
+local function estimatedCooldownPending(state, now)
+    return state.castEstimate and state.cooldownEnd and now < state.cooldownEnd
 end
 
 local function matchesOwnCooldown(state, cooldown)
@@ -314,8 +320,10 @@ function tracking.OnDurationCooldownDone(self)
         return
     end
     if not (state.ownedCooldownStart or state.ownedChargeRecovery) then return end
-    if (state.castEstimate and GetTime() - state.castEstimate < 0.25)
-        or (state.ownedCooldownStart and not cooldownOK and state.cooldownEnd and GetTime() < state.cooldownEnd - 0.25) then
+    local now = GetTime()
+    local active = cooldownOK and isActiveCooldown(cooldown, now)
+    if (estimatedCooldownPending(state, now) and not active)
+        or (state.ownedCooldownStart and not cooldownOK and state.cooldownEnd and now < state.cooldownEnd - 0.25) then
         addDebug(rule, "OnCooldownDone", "cast-watch-finished-before-expected-end")
         return
     end
@@ -331,11 +339,12 @@ function tracking.OnDurationCooldownDone(self)
         addDebug(rule, "OnCooldownDone", "global-cooldown-ignored", cooldown, charges)
         return
     end
-    if cooldownOK and isActiveCooldown(cooldown, GetTime()) then
+    if active then
         if not chargeRule and not matchesOwnCooldown(state, cooldown) then
             finishCooldown(rule, "OnCooldownDone", state, cooldown, charges, true)
             return
         end
+        state.castEstimate = nil
         state.cooldownActive = true
         state.cooldownEnd = cooldown.startTime + cooldown.duration
         if shouldScheduleReady(rule, state) then scheduleReady(rule, state) end
@@ -394,7 +403,7 @@ local function shouldWatchCooldown(rule, state, event, cooldown, cooldownOK, cha
     end
     -- Charge recovery itself proves a pending first usable transition. It can
     -- remain readable while the spell cooldown snapshot is secret or global.
-    return state.castEstimate and GetTime() < state.cooldownEnd
+    return estimatedCooldownPending(state, GetTime())
         or chargesOK and charges and charges.available and charges.current == 0
 end
 
@@ -539,7 +548,10 @@ local function processCooldownSnapshot(rule, event, state, cooldown, cooldownOK,
         ns.SpellTiming.ObserveCooldown(spellID, cooldown.startTime, cooldown.duration, cooldown.variableRate)
         if cooldown.variableRate then state.canEstimateReady = nil end
     end
-    if state.castEstimate and not active and now - state.castEstimate < 0.25 then return end
+    if not active and estimatedCooldownPending(state, now) then
+        addDebug(rule, event, "inactive-before-estimated-end", cooldown, charges)
+        return
+    end
     state.castEstimate = nil
     local baseline = (event == "BASELINE" and not state.cooldownActive) or not state.initialized or state.cooldownActive == nil
     if baseline then
