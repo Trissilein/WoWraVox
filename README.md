@@ -4,9 +4,9 @@ WoWraVox is a World of Warcraft addon (Retail and WoW Forever beta) for buffs an
 
 ## Version
 
-Current stable version: **0.16.0**.
+Current stable version: **0.17.0**.
 
-Retail compatibility: **12.1.5** (interface **120105**).
+Retail compatibility: interface **120107**.
 
 WoW Forever compatibility (beta): interface **16001** (`WoWraVox_Camelot.toc`). Preset packages and the built-in Bloodlust rule are Retail-only for now; Forever has no raid-wide Bloodlust or Sated yet.
 
@@ -16,9 +16,10 @@ WoW Forever compatibility (beta): interface **16001** (`WoWraVox_Camelot.toc`). 
 - **Item rules** announce when an equipped item becomes ready after its cooldown. They track a fixed item or, in slot mode, whatever is equipped in a slot (for example Trinket 1).
 - **Aura learning:** select a custom aura rule and press **Learn** to observe casts, player aura changes and Cooldown Manager visibility for 20 seconds. Review the results and add a candidate aura ID explicitly. Trigger rows color-code direct and own-cast detection, existing CDM tracking, CDM eligibility, category cues, and unknown status. **Open CDM** opens settings for tracked effects; **Set up** asks before opening settings for eligible effects that are not tracked yet. Add eligible auras to **Tracked Buffs** or **Tracked Bars** manually. Category cues remain the other notification path when combat hides an aura.
 - **Skill rules** announce when a Spellbook ability or a returning charge becomes ready.
+- **Self-Improvement:** optionally learn consistent aura and cooldown timings locally to use when live values are unavailable. Open **Learning overview** from the main sidebar to see measurements and fallback outcomes.
 - **Sharing:** Ctrl-click an aura group, or one of the trinket rules (which shares both), in the list to put a link in your chat box; other WoWraVox users click it to import the group after a preview. Groups can also be exported as text (**Export** button) and imported with `/wvimport` or **Add rule → Import**. Personal settings such as voice are not shared, an import always creates a new group, and chat sharing is blocked during encounters, Mythic+ and PvP.
 - Speaks through WoW Text-to-Speech with a per-rule voice, speed, and volume. Announcements raised in the same frame with the same voice are spoken as one sentence.
-- Shows independent on-screen Apply, Expire, and Ready text with per-text font, size, style, color, and draggable anchor.
+- Shows independent on-screen Apply, Expire, and Ready text with per-text font, size, style, color, adjustable Pop & Glow, and a draggable anchor.
 - Searches spell names, including partial names for other classes, with a client-built local index; also accepts comma-separated spell IDs.
 - Offers tooltip IDs, test and preview buttons for each output, and access from the addon compartment, Titan Panel, or any LibDataBroker display.
 - Diagnostics: `/wvdebug on|off|clear|show`, `/wvttstest <rule>`, and `/wvprof` (load times and, after `/wvprof on`, per-event timing).

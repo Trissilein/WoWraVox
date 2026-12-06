@@ -13,10 +13,11 @@ It started as a small announcer for big raid buffs and defensive cooldowns. It g
 - **Timeline:** set announcements at the start, end or intermediate points of an aura or cooldown. Choose percentages or seconds and fine-tune individual spells in a group.
 - **Session recorder:** record casts, aura changes and cooldown starts with the record button or /wvrec. Use recorded effects to build aura groups.
 - **Voice:** speaks with the built-in WoW Text-to-Speech. Voice, speed and volume are set per rule.
-- **On-screen text:** show your own message with your own font, size, colour and position.
+- **On-screen text:** customise the font, size, colour, position and animation of each message, including a pulsing glow.
 - **Sounds:** play a short sound or a spoken category word, also for effects the game hides from addons in combat.
 - **Profiles:** keep separate settings per character and per specialization.
 - **Aura learning:** observe a custom aura for 20 seconds, review cast and aura IDs, and check whether Blizzard's Cooldown Manager tracks it. Color-coded trigger rows explain tracking status; tracked effects open CDM settings, while eligible untracked effects offer a setup prompt. Add a candidate ID explicitly. For effects hidden in combat, Tracked Buffs or Tracked Bars can provide another detection path; category sounds and an in-combat check help confirm the setup.
+- **Self-Improvement:** opt in to learn consistent spell timings as you play. Confirmed timings can help when live values are unavailable. The learning overview shows new measurements, confirmed timings and fallback outcomes by session.
 - **Aura presets (Retail):** choose effects for your class and specialization, or buffs received from other players, under **Add rule → Aura**. Nothing is preselected. You can combine selected effects with your own spell IDs and customize their announcements.
 - **Easy setup:** find spells by name or ID, test sounds, preview on-screen text, and open the settings from the addon compartment, Titan Panel or any LibDataBroker display.
 
@@ -31,7 +32,7 @@ On Retail, new profiles start with a ready-made Bloodlust rule and trinket rules
 ## Good to know
 
 - World of Warcraft Retail and WoW Forever (beta, one package for both). The interface is available in English and German.
-- Everything stays in your game. The addon does not collect or send any data.
+- Settings and learned timings stay on your machine.
 - What is new in each version is listed in the changelog of the file on this page.
 
 ## Install

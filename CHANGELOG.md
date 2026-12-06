@@ -1,5 +1,16 @@
 # WoWraVox
 
+## 0.17.0
+
+- Opt in to Self-Improvement to learn consistent aura durations and non-charge cooldowns from separate observations. Confirmed timings can fill in when the game hides live data. The learning overview in the main sidebar shows new measurements, fallback use and cooldown corrections by session.
+- The learning overview has spell icons, sortable and collapsible categories, a compact view and a resizable window. The optional dungeon save prompt reloads the interface only after confirmation.
+- Add spell triggers by name, ID, or a Shift-clicked spellbook link. Use the record button to capture a session and hover over the compact recording indicator to see details.
+- On-screen alerts default to Pop & Glow, with per-alert controls for glow size, brightness and color. The glow centers on the text or the standalone icon.
+- Ready alerts require an owned cast. Correct cooldown estimates when live timing returns and reject premature Ready announcements during ambiguous cooldown reads.
+- Restore the original volume across repeated TTS ducking. Ducking uses five-percentage-point steps.
+- **Forever:** Track Seal Echoes with movable Blizzard stacks, count confirmed own main-hand hits for the solo estimate, and reconcile with readable CDM counts. The threshold prompt fires once and has its own editable text anchor.
+- Updated the Retail interface declaration to 120107 and improved Cooldown Manager initialization for buffs already active when the viewer hooks attach.
+
 ## 0.16.0
 
 - Added a timeline editor for aura and cooldown rules. Set start, end and intermediate announcements by percentage or seconds, with per-spell timing overrides for groups.
