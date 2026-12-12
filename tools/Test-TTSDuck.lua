@@ -7,6 +7,16 @@ end
 local cvars = { Sound_SFXVolume = "1", Sound_AmbienceVolume = "0.6", Sound_MusicVolume = "0.4", Sound_DialogVolume = "1" }
 _G.GetCVar = function(name) return cvars[name] end
 _G.SetCVar = function(name, value) cvars[name] = tostring(value) end
+_G.debugstack = function() return "Interface\\AddOns\\FakeAddon\\X.lua:1: in function 'foo'" end
+_G.hooksecurefunc = function(name, fn) -- global functions only, like the module uses it for SetCVar
+    local original = _G[name]
+    _G[name] = function(...) local r = original(...); fn(...); return r end
+end
+local optionsPanel = { shown = false, hooks = {} } -- the Blizzard options dialog
+function optionsPanel:IsShown() return self.shown end
+function optionsPanel:HookScript(event, fn) self.hooks[event] = fn end
+function optionsPanel:Show() self.shown = true; if self.hooks.OnShow then self.hooks.OnShow(self) end end
+_G.SettingsPanel = optionsPanel
 local timers = {}
 _G.C_Timer = { After = function(seconds, fn) timers[#timers + 1] = { seconds = seconds, fn = fn } end }
 local function runTimers()
@@ -180,16 +190,17 @@ runTimers()
 check("a prepared announcement that never comes restores after the safety timer", cvars.Sound_SFXVolume == "1")
 WoWraVoxDB.settings.duckLead = nil
 
--- Very low game volumes must still scale and survive repeated announcements exactly.
+-- Very low game volumes: channels below MIN_ORIGINAL stay untouched, the rest never drops below FLOOR, and every
+-- cycle restores the exact originals.
 local originalSFX, originalAmbience, originalMusic = "0.036", "0.008", "0.0045"
 cvars.Sound_SFXVolume, cvars.Sound_AmbienceVolume, cvars.Sound_MusicVolume =
     originalSFX, originalAmbience, originalMusic
 WoWraVoxDB.settings.duckPercent = 80
 for _ = 1, 4 do
     Duck.Begin(4)
-    check("80 % ducks low volumes without rounding a channel to zero",
-        close(num("Sound_SFXVolume"), 0.0072) and close(num("Sound_AmbienceVolume"), 0.0016)
-        and close(num("Sound_MusicVolume"), 0.0009))
+    check("80 % ducks a low channel only down to the floor, tiny channels are left alone",
+        close(num("Sound_SFXVolume"), Duck.FLOOR) and cvars.Sound_AmbienceVolume == originalAmbience
+        and cvars.Sound_MusicVolume == originalMusic)
     Duck.Restore()
     check("each cycle restores all original low volumes",
         cvars.Sound_SFXVolume == originalSFX and cvars.Sound_AmbienceVolume == originalAmbience
@@ -244,6 +255,127 @@ runTimers()
 check("a timed retry clears the original after readback succeeds", WoWraVoxProfilesDB.duckSaved == nil)
 
 
+-- ===== robustness (live report 2026-12-11: sliders drifted to 8 / 0 / 0) =====
+local function reset(sfx, amb, mus)
+    Duck.Restore()
+    WoWraVoxProfilesDB = {}
+    cvars.Sound_SFXVolume, cvars.Sound_AmbienceVolume, cvars.Sound_MusicVolume = sfx or "1", amb or "0.6", mus or "0.4"
+    WoWraVoxDB.settings.duckPercent = 50
+    timers = {}
+end
+
+-- many overlapping ducks never compound: the true originals come back every time
+reset()
+for _ = 1, 6 do Duck.Prepare(); Duck.Begin(4); Duck.Begin(4); Duck.Prepare() end
+check("overlapping Prepare/Begin: lowered exactly once from the true originals",
+    num("Sound_SFXVolume") == 0.5 and close(num("Sound_MusicVolume"), 0.2) and WoWraVoxProfilesDB.duckSaved.Sound_SFXVolume == "1")
+events.OnEvent(events, "VOICE_CHAT_TTS_PLAYBACK_FINISHED")
+check("one of the overlapping utterances ended: still ducked, counter not a flag", num("Sound_SFXVolume") == 0.5)
+timers = {}
+for _ = 1, 11 do events.OnEvent(events, "VOICE_CHAT_TTS_PLAYBACK_FINISHED") end -- 12 Begin calls in total
+runTimers()
+check("all utterances ended: true originals back", cvars.Sound_SFXVolume == "1" and cvars.Sound_AmbienceVolume == "0.6"
+    and cvars.Sound_MusicVolume == "0.4" and WoWraVoxProfilesDB.duckSaved == nil and WoWraVoxProfilesDB.duckApplied == nil)
+
+-- /reload between duck and restore with a rejected logout restore: the record survives, login finishes the job
+reset()
+Duck.Begin(4)
+local realSet = SetCVar
+SetCVar = function() return false end
+events.OnEvent(events, "PLAYER_LOGOUT")
+SetCVar = realSet
+check("a failed logout restore keeps the originals in the saved variables",
+    num("Sound_SFXVolume") == 0.5 and WoWraVoxProfilesDB.duckSaved.Sound_SFXVolume == "1"
+    and WoWraVoxProfilesDB.duckApplied.Sound_SFXVolume ~= nil)
+events.OnEvent(events, "PLAYER_LOGIN")
+check("login after the reload restores from the saved record", cvars.Sound_SFXVolume == "1"
+    and cvars.Sound_MusicVolume == "0.4" and WoWraVoxProfilesDB.duckSaved == nil)
+Duck.Begin(4)
+check("the next duck starts from the true originals", num("Sound_SFXVolume") == 0.5 and WoWraVoxProfilesDB.duckSaved.Sound_SFXVolume == "1")
+Duck.Restore()
+
+-- only restore what this addon changed: a change made during the duck stays
+reset()
+Duck.Begin(4)
+cvars.Sound_SFXVolume = "0.7" -- the user drags the slider while ducked
+Duck.Restore()
+check("a channel changed by someone else during the duck keeps the new value", cvars.Sound_SFXVolume == "0.7"
+    and cvars.Sound_AmbienceVolume == "0.6" and cvars.Sound_MusicVolume == "0.4" and WoWraVoxProfilesDB.duckSaved == nil)
+check("the foreign change is written to the diagnostic log", string.find(table.concat(WoWraVoxProfilesDB.duckLog, "\n"), "kept foreign change", 1, true) ~= nil)
+
+-- many cycles never drift, not even through a stale record
+reset()
+for _ = 1, 25 do Duck.Begin(4); Duck.Restore() end
+check("25 duck/restore cycles leave the volumes exactly as they were",
+    cvars.Sound_SFXVolume == "1" and cvars.Sound_AmbienceVolume == "0.6" and cvars.Sound_MusicVolume == "0.4")
+check("the diagnostic log is capped", #WoWraVoxProfilesDB.duckLog <= Duck.LOG_MAX)
+
+-- 90 % on a normal volume never reaches 0
+reset("0.05", "0.03", "0.02")
+WoWraVoxDB.settings.duckPercent = 90
+Duck.Begin(4)
+check("nothing is ever lowered to 0", num("Sound_SFXVolume") >= Duck.FLOOR and num("Sound_AmbienceVolume") >= Duck.FLOOR
+    and num("Sound_MusicVolume") >= Duck.FLOOR)
+Duck.Restore()
+check("and the originals come back", cvars.Sound_SFXVolume == "0.05" and cvars.Sound_AmbienceVolume == "0.03" and cvars.Sound_MusicVolume == "0.02")
+
+-- someone else changes the volume between two ducks: logged, and that value is the new original (not ours to restore)
+reset()
+Duck.Begin(4); Duck.Restore()
+cvars.Sound_SFXVolume = "0.3"
+Duck.Begin(4)
+check("a changed volume between ducks is logged", string.find(table.concat(WoWraVoxProfilesDB.duckLog, "\n"), "outside ducking", 1, true) ~= nil)
+Duck.Restore()
+check("and kept", cvars.Sound_SFXVolume == "0.3")
+
+-- the audio options dialog: its sliders write rounded values back while the CVars move (live log 2026-12-12), so we never
+-- duck while it is open and restore the moment it opens
+reset()
+optionsPanel.shown = true
+Duck.Prepare(); Duck.Begin(4)
+check("options open: nothing is ducked", cvars.Sound_SFXVolume == "1" and WoWraVoxProfilesDB.duckSaved == nil)
+optionsPanel.shown = false
+Duck.Begin(4)
+check("options closed: ducking works again", num("Sound_SFXVolume") == 0.5)
+optionsPanel:Show()
+check("the dialog opening in the middle of a duck restores at once",
+    cvars.Sound_SFXVolume == "1" and cvars.Sound_AmbienceVolume == "0.6" and WoWraVoxProfilesDB.duckSaved == nil)
+-- feedback loop: the open dialog echoes every CVar change as its own rounded write; 20 announcements must not drift
+reset()
+optionsPanel.shown = true
+local realSet2 = SetCVar
+SetCVar = function(name, value) realSet2(name, value); if name == "Sound_SFXVolume" then realSet2(name, string.format("%.1f", tonumber(value))) end end
+for _ = 1, 20 do Duck.Begin(4); Duck.Restore() end
+SetCVar = realSet2
+optionsPanel.shown = false
+check("with the dialog open 20 announcements leave every channel untouched",
+    cvars.Sound_SFXVolume == "1" and cvars.Sound_AmbienceVolume == "0.6" and cvars.Sound_MusicVolume == "0.4")
+
+-- the spy names another addon that writes a ducked CVar, and ignores our own writes
+reset()
+Duck.Begin(4)
+Duck.Restore()
+check("our own writes are not reported as foreign", string.find(table.concat(WoWraVoxProfilesDB.duckLog, "\n"), "foreign write", 1, true) == nil)
+SetCVar("Sound_SFXVolume", "0.1")
+local spyLog = table.concat(WoWraVoxProfilesDB.duckLog, "\n")
+check("another addon writing a ducked CVar is named in the log",
+    string.find(spyLog, "foreign write Sound_SFXVolume=0.1 by addon FakeAddon", 1, true) ~= nil)
+local fakeStack = _G.debugstack
+-- our own spy frame is part of every stack and must not count as the writer
+_G.debugstack = function() return "Interface\\AddOns\\WoWraVox\\TTSDuck.lua:90: in function 'spy'\nInterface\\AddOns\\Blizzard_Settings\\X.lua:5: in function 'slider'" end
+SetCVar("Sound_MusicVolume", "0.2")
+check("the options dialog is classified as the user",
+    string.find(table.concat(WoWraVoxProfilesDB.duckLog, "\n"), "Sound_MusicVolume=0.2 by user (options dialog)", 1, true) ~= nil)
+_G.debugstack = function() return "" end
+SetCVar("Sound_AmbienceVolume", "0.3")
+check("no frame at all: unknown",
+    string.find(table.concat(WoWraVoxProfilesDB.duckLog, "\n"), "Sound_AmbienceVolume=0.3 by unknown", 1, true) ~= nil)
+_G.debugstack = fakeStack
+SetCVar("Sound_DialogVolume", "0.5")
+check("other CVars are ignored", select(2, string.gsub(table.concat(WoWraVoxProfilesDB.duckLog, "\n"), "foreign write", "")) == 3) -- SFX, Music, Ambience; the Dialog write is ignored
+cvars.Sound_SFXVolume = "1"
+
 -- without any saved-variables table nothing happens and nothing errors
+cvars.Sound_SFXVolume = "1"
 WoWraVoxProfilesDB = nil
 check("no profiles table: Begin does nothing", pcall(Duck.Begin, 4) and cvars.Sound_SFXVolume == "1")
