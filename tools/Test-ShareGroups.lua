@@ -278,8 +278,8 @@ local imported = Share.ToRule(group, meta)
 check("ToRule: new rule without id, enabled", imported.id == nil and imported.enabled == true and imported.builtin == nil)
 check("ToRule: sender's settings kept", imported.name == "Shield group" and sameTable(imported.spellIDs, { 48707, 100 })
     and imported.applyMessage == "Shield up" and imported.applySoundMediaName == "ding.ogg")
-check("ToRule: local voice, volume, speed and font", imported.voiceID ~= 42 and imported.volume == 80
-    and imported.speechSpeed == 100 and imported.screenProfiles.apply.font ~= "Local font"
+check("ToRule: local voice, volume, speed and font", imported.voiceID ~= 42 and imported.volume == 100
+    and imported.speechSpeed == 130 and imported.screenProfiles.apply.font ~= "Local font"
     and imported.screenProfiles.apply.size == 32)
 check("ToRule: specialisations kept for the same class", sameTable(imported.specializationIDs, { 62, 63 }))
 local foreign = Share.ToRule(group, { class = "WARRIOR", version = 1 })
@@ -795,7 +795,7 @@ do
         and made[1].presetID == nil)
     local fresh = ns.newItemRule()
     check("items: voice, volume, speed, sounds and screen text are the local defaults", made[1].voiceID ~= 42
-        and made[1].voiceID == fresh.voiceID and made[1].volume == 80 and made[1].speechSpeed == 100
+        and made[1].voiceID == fresh.voiceID and made[1].volume == 100 and made[1].speechSpeed == 130
         and made[1].readyEnabled == true and made[1].readySoundEnabled == false and made[1].alertCategory == "none"
         and made[1].screenProfiles.ready ~= nil and made[1].screenProfiles.ready.enabled == false)
     check("items: icon from the first member (slot: the item worn there; item: its icon)", made[1].icon == 999013
@@ -865,7 +865,7 @@ do
         enabled = true, members = { { slotID = 13, itemID = 5 } } }))
     local wRule = Share.ToItemRules(wGroup)[1]
     check("items: an imported rule never takes id, icon, flags, voice or volume from the text", wRule.id == nil
-        and wRule.builtin == nil and wRule.starter == nil and wRule.presetID == nil and wRule.volume == 80
+        and wRule.builtin == nil and wRule.starter == nil and wRule.presetID == nil and wRule.volume == 100
         and wRule.evil == nil and wRule.icon ~= 99)
     local _, dedupGroup = parseItems({ entry({ { slotID = 13 }, { slotID = 13, itemID = 5 }, { itemID = 7 }, { itemID = 7 } }) })
     check("items: a member seen twice is kept once (first wins)", sameTable(dedupGroup.items[1].members,

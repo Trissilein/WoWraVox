@@ -45,9 +45,11 @@ function x.publicInteger(value)
     return x.safeNumber(value) and value > 0 and value == math.floor(value)
 end
 
+local function rawIndex(object, key) return object[key] end
+
 function x.field(object, key)
     if type(object) ~= "table" or (issecrettable and issecrettable(object)) then return nil, false end
-    local ok, value = pcall(function() return object[key] end)
+    local ok, value = pcall(rawIndex, object, key)
     if not ok or x.isSecret(value) then return nil, false end
     return value, true
 end

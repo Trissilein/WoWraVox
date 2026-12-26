@@ -4,13 +4,11 @@ local tracking = ns.SkillTracking or {}
 ns.SkillTracking = tracking
 
 tracking.states = tracking.states or {}
-tracking.debugLog = tracking.debugLog or {}
 tracking.debugDedupe = tracking.debugDedupe or {}
 tracking.inactiveRules = tracking.inactiveRules or {}
 tracking.durationFrames = tracking.durationFrames or {}
 tracking.durationFramePool = tracking.durationFramePool or {}
 tracking.debugEnabled = false
-tracking.maxDebugLines = 180
 tracking.maxLearningResults = 40
 tracking.triggerTypes = {
     { value = "cooldown", label = "Cooldown", help = "The timeline follows this spell's cooldown without the global cooldown. If WoW hides the cooldown, a confirmed cast can start an estimate when a duration is configured or known.", kind = "cooldown" },
@@ -126,8 +124,6 @@ local function addDebug(rule, event, reason, cooldown, charges)
     local charge = charges and string.format("charges=%s/%s", shown(charges.current), shown(charges.maximum)) or "charges=?"
     local line = string.format("%s rule=%s spell=%s trigger=%s event=%s reason=%s %s %s",
         timeText, tostring(id), tostring(rule.spellID), tostring(rule.triggerType or "offCooldown"), tostring(event), tostring(reason), cd, charge)
-    table.insert(tracking.debugLog, line)
-    if #tracking.debugLog > tracking.maxDebugLines then table.remove(tracking.debugLog, 1) end
     if ns.AuraSoundFallback then ns.AuraSoundFallback.Log("SPELL", line) end
 end
 
@@ -795,7 +791,6 @@ function tracking.SetDebugEnabled(enabled, silent)
 end
 
 function tracking.ClearDebug()
-    wipe(tracking.debugLog)
     wipe(tracking.debugDedupe)
     wipe(tracking.inactiveRules)
     if ns.AuraSoundFallback then ns.AuraSoundFallback.ClearLog() end
@@ -853,7 +848,7 @@ function tracking.ShowDebug()
     local frame = tracking.CreateDebugWindow()
     frame.title:SetText(text("Combat debug log"))
     frame.hint:SetText(text("Click Select all, then press Ctrl+C to copy."))
-    local source = ns.AuraSoundFallback and ns.AuraSoundFallback.GetLogLines() or tracking.debugLog
+    local source = ns.AuraSoundFallback and ns.AuraSoundFallback.GetLogLines() or {}
     local lines = {}
     for _, line in ipairs(source or {}) do lines[#lines + 1] = line end
     local fight = ns.SealEcho and ns.SealEcho.GetLastFightTrace and ns.SealEcho.GetLastFightTrace()
@@ -1519,10 +1514,7 @@ function tracking.RenderLearningResults(session)
 end
 
 function tracking.HandleEvent(event, ...)
-    if event == "SPELL_UPDATE_COOLDOWN" or event == "SPELL_UPDATE_CHARGES" then
-        tracking.Scan(WoWraVoxDB and WoWraVoxDB.skills, event)
-        tracking.ObserveLearningSpell(event)
-    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+    if event == "UNIT_SPELLCAST_SUCCEEDED" then
         local unit, castGUID, spellID = ...
         if unit == "player" then tracking.OnCast(spellID, castGUID, WoWraVoxDB and WoWraVoxDB.skills) end
     elseif event == "UNIT_AURA" then

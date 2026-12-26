@@ -4,14 +4,10 @@ local Profiles = {}
 ns.Profiles = Profiles
 local activeProfileID
 
-local function copyTable(value, isRoot)
+local function copyTable(value)
     if type(value) ~= "table" then return value end
     local result = {}
-    for key, child in pairs(value) do
-        if not (isRoot and key == "spellSearchIndex") then
-            result[key] = copyTable(child, false)
-        end
-    end
+    for key, child in pairs(value) do result[key] = copyTable(child) end
     return result
 end
 
@@ -203,7 +199,7 @@ local function createProfile(root, name, data)
     if name == "" then return nil, "empty" end
     if profileNameExists(root, name) then return nil, "duplicate" end
     local id = allocateProfileID(root)
-    root.profiles[id] = { name = name, data = copyTable(data, true) }
+    root.profiles[id] = { name = name, data = copyTable(data) }
     return id
 end
 
@@ -314,7 +310,6 @@ function Profiles.PrepareSavedVariables()
     local root = getRoot()
     if not root then return end
     root.shared = nil
-    Profiles.ForEachProfileData(function(data) data.spellSearchIndex = nil end)
     local active = activeProfileID and getProfile(activeProfileID)
     if active and active.data == WoWraVoxDB then
         WoWraVoxDB = nil

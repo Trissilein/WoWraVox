@@ -602,18 +602,21 @@ function Chat.HandleError(sender, code, reason)
 end
 
 -- CHAT_MSG_ADDON: whispers with our prefix only. Secret values are ignored.
+local function handleWireMessage(text, sender)
+    if not plainString(text) or not plainString(sender) or sender == "" or #text > 255 then return nil end
+    local code = text:match("^REQ:(%x%x%x%x%x%x%x%x)$")
+    if code then return Chat.HandleRequest(sender, code) end
+    local dataCode, index, total, part = text:match("^DATA:(%x%x%x%x%x%x%x%x):(%d%d?%d?%d?)/(%d%d?%d?%d?):(.+)$")
+    if dataCode then return Chat.HandleData(sender, tonumber(index), tonumber(total), dataCode, part) end
+    local errCode, reason = text:match("^ERR:(%x%x%x%x%x%x%x%x):(%a+)$")
+    if errCode then return Chat.HandleError(sender, errCode, reason) end
+    return nil
+end
+
+-- The event fires for every addon message of every addon: foreign prefixes leave before anything is built.
 function Chat.OnAddonMessage(prefix, text, channel, sender)
-    local ok, result = pcall(function()
-        if not plainString(prefix) or prefix ~= PREFIX or not plainString(channel) or channel ~= "WHISPER" then return nil end
-        if not plainString(text) or not plainString(sender) or sender == "" or #text > 255 then return nil end
-        local code = text:match("^REQ:(%x%x%x%x%x%x%x%x)$")
-        if code then return Chat.HandleRequest(sender, code) end
-        local dataCode, index, total, part = text:match("^DATA:(%x%x%x%x%x%x%x%x):(%d%d?%d?%d?)/(%d%d?%d?%d?):(.+)$")
-        if dataCode then return Chat.HandleData(sender, tonumber(index), tonumber(total), dataCode, part) end
-        local errCode, reason = text:match("^ERR:(%x%x%x%x%x%x%x%x):(%a+)$")
-        if errCode then return Chat.HandleError(sender, errCode, reason) end
-        return nil
-    end)
+    if not plainString(prefix) or prefix ~= PREFIX or not plainString(channel) or channel ~= "WHISPER" then return nil end
+    local ok, result = pcall(handleWireMessage, text, sender)
     if not ok then return "error" end
     return result
 end
