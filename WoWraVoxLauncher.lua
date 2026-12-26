@@ -75,47 +75,8 @@ frame:SetScript("OnEvent", function()
     if launcher and compartmentEntry then frame:UnregisterAllEvents() end
 end)
 
--- ponytail: temporary probe, /wvwf toggles. Records what the client reports around a Windfury proc; remove once
--- the Windfury trigger is built.
-do
-    local probe, start = CreateFrame("Frame"), 0
-    local function text(value)
-        if issecretvalue and issecretvalue(value) then return "secret" end
-        return tostring(value)
-    end
-    local function add(...)
-        local log = WoWraVoxProfilesDB and WoWraVoxProfilesDB.wfProbe
-        if not log or #log >= 3000 then return end
-        local parts = { ("%.3f"):format(GetTime() - start) }
-        for i = 1, select("#", ...) do parts[#parts + 1] = text((select(i, ...))) end
-        log[#log + 1] = table.concat(parts, " ")
-    end
-    probe:SetScript("OnEvent", function(_, event, ...)
-        if event == "UNIT_AURA" then
-            local _, info = ...
-            for _, aura in ipairs(info and info.addedAuras or {}) do add("AURA+", aura.spellId, aura.name) end
-        else
-            add(event, ...)
-        end
-    end)
-    SLASH_WOWRAVOXWF1 = "/wvwf"
-    SlashCmdList.WOWRAVOXWF = function()
-        if probe.active then
-            probe.active = false
-            probe:UnregisterAllEvents()
-            print("WoWraVox Windfury probe OFF: " .. #WoWraVoxProfilesDB.wfProbe .. " lines. /reload to save.")
-            return
-        end
-        probe.active, start, WoWraVoxProfilesDB.wfProbe = true, GetTime(), {}
-        pcall(probe.RegisterEvent, probe, "PLAYER_SWING")
-        probe:RegisterUnitEvent("UNIT_COMBAT", "target", "player")
-        probe:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
-        probe:RegisterUnitEvent("UNIT_AURA", "player")
-        print("WoWraVox Windfury probe ON. Fight with Windfury, then /wvwf again.")
-    end
-end
-
--- Windfury: a group (created under Add Rule) that plays its "apply" sound on an extra attack.  Addons get no combat log, but
+-- Windfury: a group (created under Add Rule) that says "Oh yeah" on an extra attack.  With an own
+-- Assets\OhYeah.mp3 (not shipped) it plays that sample instead.  Addons get no combat log, but
 -- an extra attack shows up as a main-hand swing right after the previous one.
 -- ponytail: any extra attack counts (Reckoning too).
 do
@@ -129,11 +90,16 @@ do
         if library then library:Register("sound", media, path) end
     end
 
+    local function hasSample()
+        local willPlay, handle = PlaySoundFile(path, "Master")
+        if willPlay and handle then StopSound(handle) end
+        return willPlay == true
+    end
+
     ns.Windfury = {}
     -- The "Windfury" card under Add Rule: returns the existing group or creates it.
     function ns.Windfury.GetOrCreateRule()
         if not (WoWraVoxDB and WoWraVoxDB.auras) then return end
-        registerSound()
         for _, rule in ipairs(WoWraVoxDB.auras) do
             if rule.presetID == presetID then
                 rule.icon = icon
@@ -142,9 +108,11 @@ do
         end
         local rule = ns.newAuraRule()
         rule.name, rule.presetID, rule.icon = "Windfury", presetID, icon
-        rule.applyEnabled, rule.expireEnabled = false, false
-        rule.applyMessage, rule.expireMessage = "", ""
-        rule.applySoundEnabled, rule.applySoundMediaName = true, media
+        rule.expireEnabled, rule.expireMessage = false, ""
+        local sample = hasSample()
+        if sample then registerSound() end
+        rule.applyEnabled, rule.applyMessage = not sample, "Oh yeah"
+        rule.applySoundEnabled, rule.applySoundMediaName = sample, sample and media or nil
         ns.registerNewRule(rule, "auras")
         table.insert(WoWraVoxDB.auras, rule)
         return rule
@@ -154,6 +122,9 @@ do
         for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
             if rule.presetID == presetID and rule.enabled and ns.Profiles.RuleMatchesCurrentSpecialization(rule) then
                 ns.playNotificationSound(rule, "apply")
+                if rule.applyEnabled and rule.applyMessage ~= "" then
+                    ns._Aura.queueTTS(rule.voiceID, rule.applyMessage, rule.volume, rule.speechSpeed)
+                end
             end
         end
     end
@@ -162,9 +133,12 @@ do
         if event == "PLAYER_ENTERING_WORLD" then
             -- A group has no spell to take an icon from.
             for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
-                if rule.presetID == presetID then rule.icon = icon end
+                if rule.presetID == presetID then
+                    rule.icon = icon
+                    if rule.applySoundMediaName == media then registerSound() end
+                end
             end
-            return registerSound()
+            return
         end
         if issecretvalue and issecretvalue(swingType) then return end
         local mainHand = Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.MainHand

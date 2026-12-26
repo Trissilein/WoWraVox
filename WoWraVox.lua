@@ -10729,7 +10729,7 @@ local function styleCreationOption(button, iconPath, title, description, y, pare
     styleCreationOption(creationView.skillButton, "Interface\\Icons\\Spell_Holy_MindVision", "Spell cooldown", "Announce when this spell's cooldown is ready.", -154)
     creationView.windfuryButton = CreateFrame("Button", nil, creationView, "BackdropTemplate")
     styleCreationOption(creationView.windfuryButton, "Interface\\Icons\\Spell_Nature_Windfury",
-        L("Windfury"), L("Play a sound on every extra attack."), -154)
+        L("Windfury"), L("Say Oh yeah on every extra attack."), -154)
     creationView.windfuryButton:SetScript("OnClick", function()
         local rule = ns.Windfury and ns.Windfury.GetOrCreateRule()
         if rule then selectRule(rule, "auras") end
