@@ -1,16 +1,13 @@
-## Interface: 120105
+## Interface: 120107
 ## X-Compatible-With: retail
 ## Title: WoWraVox
 ## Notes: Spoken and on-screen notifications for player auras, equipped items, and spell cooldowns.
-## Version: 0.16.0
+## Version: 0.17.0
 ## X-Wago-ID: BNBwma6x
 ## X-Curse-Project-ID: 1715995
 ## IconTexture: Interface\AddOns\WoWraVox\Assets\WoWraVoxIcon.tga
 ## SavedVariables: WoWraVoxDB, WoWraVoxProfilesDB
 ## OptionalDeps: TrisLogs
-## AddonCompartmentFunc: WoWraVox_OnAddonCompartmentClick
-## AddonCompartmentFuncOnEnter: WoWraVox_OnAddonCompartmentEnter
-## AddonCompartmentFuncOnLeave: WoWraVox_OnAddonCompartmentLeave
 Locales/enUS.lua
 Locales/deDE.lua
 Defaults.lua
@@ -19,6 +16,7 @@ LogStore.lua
 TTSDuck.lua
 SkinData.lua
 Skin.lua
+SpellTiming.lua
 SkillTracking.lua
 Recorder.lua
 AuraPresets.lua
