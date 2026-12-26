@@ -115,7 +115,7 @@ do
     end
 end
 
--- Windfury: a group in the aura list that plays its "apply" sound on an extra attack.  Addons get no combat log, but
+-- Windfury: a group (created under Add Rule) that plays its "apply" sound on an extra attack.  Addons get no combat log, but
 -- an extra attack shows up as a main-hand swing right after the previous one.
 -- ponytail: any extra attack counts (Reckoning too).
 do
@@ -124,12 +124,19 @@ do
     local last
     local frame = CreateFrame("Frame")
 
-    -- Created once; a group the player deletes stays deleted.
-    local function createRule()
+    local function registerSound()
         local library = LibStub and LibStub("LibSharedMedia-3.0", true)
         if library then library:Register("sound", media, path) end
-        if not (ns.newAuraRule and WoWraVoxProfilesDB and WoWraVoxDB and WoWraVoxDB.auras)
-            or WoWraVoxProfilesDB.windfuryRule then return end
+    end
+
+    ns.Windfury = {}
+    -- The "Windfury" card under Add Rule: returns the existing group or creates it.
+    function ns.Windfury.GetOrCreateRule()
+        if not (WoWraVoxDB and WoWraVoxDB.auras) then return end
+        registerSound()
+        for _, rule in ipairs(WoWraVoxDB.auras) do
+            if rule.presetID == presetID then return rule end
+        end
         local rule = ns.newAuraRule()
         rule.name, rule.presetID = "Windfury", presetID
         rule.applyEnabled, rule.expireEnabled = false, false
@@ -137,7 +144,7 @@ do
         rule.applySoundEnabled, rule.applySoundMediaName = true, media
         ns.registerNewRule(rule, "auras")
         table.insert(WoWraVoxDB.auras, rule)
-        WoWraVoxProfilesDB.windfuryRule = true
+        return rule
     end
 
     local function play()
@@ -149,7 +156,7 @@ do
     end
 
     frame:SetScript("OnEvent", function(_, event, _, swingType)
-        if event == "PLAYER_ENTERING_WORLD" then return createRule() end
+        if event == "PLAYER_ENTERING_WORLD" then return registerSound() end
         if issecretvalue and issecretvalue(swingType) then return end
         local mainHand = Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.MainHand
         if swingType ~= nil and swingType ~= mainHand then return end
