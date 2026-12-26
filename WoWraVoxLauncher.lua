@@ -74,3 +74,43 @@ frame:SetScript("OnEvent", function()
     registerLaunchers()
     if launcher and compartmentEntry then frame:UnregisterAllEvents() end
 end)
+
+-- ponytail: temporary probe, /wvwf toggles. Records what the client reports around a Windfury proc; remove once
+-- the Windfury trigger is built.
+do
+    local probe, start = CreateFrame("Frame"), 0
+    local function text(value)
+        if issecretvalue and issecretvalue(value) then return "secret" end
+        return tostring(value)
+    end
+    local function add(...)
+        local log = WoWraVoxProfilesDB and WoWraVoxProfilesDB.wfProbe
+        if not log or #log >= 3000 then return end
+        local parts = { ("%.3f"):format(GetTime() - start) }
+        for i = 1, select("#", ...) do parts[#parts + 1] = text((select(i, ...))) end
+        log[#log + 1] = table.concat(parts, " ")
+    end
+    probe:SetScript("OnEvent", function(_, event, ...)
+        if event == "UNIT_AURA" then
+            local _, info = ...
+            for _, aura in ipairs(info and info.addedAuras or {}) do add("AURA+", aura.spellId, aura.name) end
+        else
+            add(event, ...)
+        end
+    end)
+    SLASH_WOWRAVOXWF1 = "/wvwf"
+    SlashCmdList.WOWRAVOXWF = function()
+        if probe.active then
+            probe.active = false
+            probe:UnregisterAllEvents()
+            print("WoWraVox Windfury probe OFF: " .. #WoWraVoxProfilesDB.wfProbe .. " lines. /reload to save.")
+            return
+        end
+        probe.active, start, WoWraVoxProfilesDB.wfProbe = true, GetTime(), {}
+        pcall(probe.RegisterEvent, probe, "PLAYER_SWING")
+        probe:RegisterUnitEvent("UNIT_COMBAT", "target", "player")
+        probe:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+        probe:RegisterUnitEvent("UNIT_AURA", "player")
+        print("WoWraVox Windfury probe ON. Fight with Windfury, then /wvwf again.")
+    end
+end
