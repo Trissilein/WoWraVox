@@ -622,11 +622,58 @@ local function voiceMatchesLocale(voice)
     return false
 end
 
--- Prefer Mark for English. Otherwise keep the system default when it fits the client language.
+-- Spoken's voicepack adds WoW voices to the Windows list; its human is the one that is easy to understand.
+function ns.HumanVoice(voices)
+    for _, word in ipairs({ "human male", "human female" }) do
+        for _, voice in ipairs(voices or getVoices()) do
+            local name = type(voice.name) == "string" and voice.name:lower()
+            if name and name:find("spoken", 1, true) and name:find(word, 1, true) then return voice end
+        end
+    end
+end
+
+-- A voiceID is only a position in the Windows voice list, so installing voices moves it (that is how rules
+-- ended up as a murloc).  Rules remember the voice's name and follow it; a murloc nobody picked becomes human.
+function ns.RepairVoices(rules)
+    local voices = getVoices()
+    local byID, byName = {}, {}
+    for _, voice in ipairs(voices) do
+        if type(voice.name) == "string" then byID[voice.voiceID], byName[voice.name] = voice, voice end
+    end
+    local human = ns.HumanVoice(voices)
+    for _, rule in ipairs(rules) do
+        if type(rule) == "table" then
+            local named = byName[rule.voiceName]
+            local current = byID[tonumber(rule.voiceID)]
+            if named then
+                rule.voiceID = named.voiceID
+            elseif current then
+                if human and current.name:lower():find("murloc", 1, true) then
+                    current, rule.voiceID = human, human.voiceID
+                end
+                -- A picked voice that is uninstalled for now keeps its name.
+                rule.voiceName = rule.voiceName or current.name
+            end
+        end
+    end
+end
+
+function ns.RepairAllVoices()
+    if not (ns.Profiles and ns.Profiles.ForEachProfileData) then return end
+    ns.Profiles.ForEachProfileData(function(data)
+        for _, category in ipairs({ "auras", "items", "skills" }) do
+            if type(data[category]) == "table" then ns.RepairVoices(data[category]) end
+        end
+    end)
+end
+
+-- English: Spoken's human, else Mark. Otherwise keep the system default when it fits the client language.
 local function localeVoiceID()
     local voices = getVoices()
     local locale = GetLocale and GetLocale() or "enUS"
     if locale == "enUS" or locale == "enGB" then
+        local human = ns.HumanVoice(voices)
+        if human then return human.voiceID end
         for _, voice in ipairs(voices) do
             if type(voice.voiceID) == "number" and type(voice.name) == "string"
                 and voice.name:lower():find("%f[%a]microsoft mark%f[%A]") then
@@ -1421,6 +1468,7 @@ function ns.NormalizeAllProfiles()
                     end
                 end
                 if ns.MatchVoicesToLocale(rules) then voicesMatched = true end
+                ns.RepairVoices(rules)
             end
         end
     end)
@@ -5147,7 +5195,7 @@ local function createVoiceDropdown(parent, point, relativeTo, x, y, onChange)
                 or (selectedCategory == "items" and selectedItemRule and selectedItemRule.voiceID == chosen.voiceID)
                 or (selectedCategory == "skills" and selectedSkillRule and selectedSkillRule.voiceID == chosen.voiceID)
             info.func = function()
-                onChange(chosen.voiceID)
+                onChange(chosen.voiceID, chosen.name)
                 UIDropDownMenu_SetSelectedValue(dropdown, chosen.voiceID)
                 UIDropDownMenu_SetText(dropdown, chosen.name)
                 CloseDropDownMenus()
@@ -10584,9 +10632,9 @@ local function buildMessageControls()
     auraEditor.voice = { key = "voice", collapsible = true, expanded = true, frame = auraEditor.voicePanel, heading = auraEditor.voiceHeading }
     ns.Layout.buildPanelHeader(auraEditor.voice, "TTS")
     auraEditor.voiceLabel = createLabel(auraEditor.voicePanel, "Voice", "WoWraVoxFontNormalSmall")
-    voiceDropdown = createVoiceDropdown(auraEditor.voicePanel, "TOPLEFT", auraEditor.voicePanel, 12, -43, function(voiceID)
+    voiceDropdown = createVoiceDropdown(auraEditor.voicePanel, "TOPLEFT", auraEditor.voicePanel, 12, -43, function(voiceID, name)
     local rule = selectedRule()
-    if rule then rule.voiceID = voiceID end
+    if rule then rule.voiceID, rule.voiceName = voiceID, name end
     end)
     auraEditor.volumeLabel = createLabel(auraEditor.voicePanel, "Volume", "WoWraVoxFontNormalSmall")
     volumeSlider = makeVolumeSlider(auraEditor.voicePanel, "TOPLEFT", auraEditor.voicePanel, 0, -43, function(value)
@@ -13228,6 +13276,7 @@ function ns.onEvent(self, event, ...)
         local profileOK, profileChanged = ns.Profiles.ActivateCurrent()
         if profileOK and profileChanged then ns.Profiles.ActivateUI() end
         if settingsPanel and settingsPanel.RefreshProfileControls then settingsPanel.RefreshProfileControls() end
+        ns.RepairAllVoices()
         ns.refreshScreenFontChoices()
         if optionsFrame and optionsFrame:IsShown() then updateDetails() end
         if started then load.pew = ns.Prof.clock() - started end
@@ -13323,6 +13372,7 @@ function ns.onEvent(self, event, ...)
             end
         end
     elseif event == "VOICE_CHAT_TTS_VOICES_UPDATE" then
+        ns.RepairAllVoices()
         if optionsFrame:IsShown() then updateDetails() end
     elseif event == "PLAYER_EQUIPMENT_CHANGED" then
         ns.queueItemScan(0.15)
