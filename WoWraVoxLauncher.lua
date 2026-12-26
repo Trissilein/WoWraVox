@@ -119,7 +119,7 @@ end
 -- an extra attack shows up as a main-hand swing right after the previous one.
 -- ponytail: any extra attack counts (Reckoning too).
 do
-    local presetID, media = "windfury", "Oh Yeah"
+    local presetID, media, icon = "windfury", "Oh Yeah", 136114 -- Windfury Totem icon
     local path = "Interface\\AddOns\\WoWraVox\\Assets\\OhYeah.mp3"
     local last
     local frame = CreateFrame("Frame")
@@ -135,10 +135,13 @@ do
         if not (WoWraVoxDB and WoWraVoxDB.auras) then return end
         registerSound()
         for _, rule in ipairs(WoWraVoxDB.auras) do
-            if rule.presetID == presetID then return rule end
+            if rule.presetID == presetID then
+                rule.icon = icon
+                return rule
+            end
         end
         local rule = ns.newAuraRule()
-        rule.name, rule.presetID = "Windfury", presetID
+        rule.name, rule.presetID, rule.icon = "Windfury", presetID, icon
         rule.applyEnabled, rule.expireEnabled = false, false
         rule.applyMessage, rule.expireMessage = "", ""
         rule.applySoundEnabled, rule.applySoundMediaName = true, media
@@ -156,7 +159,13 @@ do
     end
 
     frame:SetScript("OnEvent", function(_, event, _, swingType)
-        if event == "PLAYER_ENTERING_WORLD" then return registerSound() end
+        if event == "PLAYER_ENTERING_WORLD" then
+            -- A group has no spell to take an icon from.
+            for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
+                if rule.presetID == presetID then rule.icon = icon end
+            end
+            return registerSound()
+        end
         if issecretvalue and issecretvalue(swingType) then return end
         local mainHand = Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.MainHand
         if swingType ~= nil and swingType ~= mainHand then return end
