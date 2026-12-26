@@ -35,9 +35,11 @@ local function publicScalar(value)
     if kind == "number" and value == value and value ~= math.huge and value ~= -math.huge then return value end
 end
 
+local function rawIndex(object, key) return object[key] end
+
 local function readField(object, key)
     if type(object) ~= "table" or isSecretTable(object) then return nil, "secret" end
-    local ok, value = pcall(function() return object[key] end)
+    local ok, value = pcall(rawIndex, object, key)
     if not ok then return nil, "error" end
     if isSecret(value) then return nil, "secret" end
     if value == nil then return nil, "missing" end

@@ -23,11 +23,19 @@ ns.Prof.load.chunkStart = ns.Prof.clock()
 
 ns._Aura = ns._Aura or {}
 ns._Aura.EMPTY = {} -- shared read-only empty table for hot paths
+-- pcall that keeps the caller running but hands the error to the client's handler (BugSack) instead of dropping it.
+function ns.safeCall(callback, ...)
+    return xpcall(callback, geterrorhandler and geterrorhandler() or tostring, ...)
+end
+-- Guard for debug lines that build a string: with debug logging off nothing is formatted.
+function ns._Aura.debugOn()
+    return ns.AuraSoundFallback ~= nil and ns.AuraSoundFallback.debugEnabled == true
+end
 function ns.tryDebugReport(method, ...)
     local report = ns.DebugReport
     local callback = type(report) == "table" and report[method]
     if type(callback) ~= "function" then return false end
-    return pcall(callback, ...)
+    return ns.safeCall(callback, ...)
 end
 local activeAuras = {}
 local auraByInstanceID = {}
@@ -135,7 +143,6 @@ ns.Layout.DD_INSET_L = 19   -- transparent art inside a UIDropDownMenuTemplate f
 ns.Layout.DD_INSET_R = 18   -- same, right (17 left them 1-2 px short of the text boxes)
 ns.Layout.DD_CHROME = 50    -- UIDropDownMenu_SetWidth(frame, w) sets frame width w + 2 * 25 (UIDROPDOWNMENU_DEFAULT_WIDTH_PADDING)
 ns.Layout.COL1 = ns.Layout.FIELD_X - ns.Layout.EDITBOX_INSET -- 220: visible left edge of text boxes AND dropdown column 1
-ns.Layout.DROPDOWN_X = ns.Layout.COL1 - ns.Layout.DD_INSET_L -- 205: dropdown FRAME x for column 1 (single point to retune the inset)
 ns.Layout.COL_GAP = 8       -- visible gap between neighbouring dropdowns / swatch
 ns.Layout.COL2 = 540        -- visible left edge of dropdown column 2 (Sound channel = Size, Voice panel: Volume)
 ns.Layout.SIZE_W = 136      -- visible width of the Size dropdown; col3 = COL2 + SIZE_W + COL_GAP (Style, Speed)
@@ -263,17 +270,26 @@ local SCREEN_STYLE_CHOICES = {
     { key = "OUTLINE_SHADOW", label = "Outline + shadow", flags = "OUTLINE", shadow = true },
 }
 local BLIZZARD_NOTIFICATION_SOUND_CHOICES = {
-    { kind = "kit", key = "Raid warning", soundKitID = SOUNDKIT and SOUNDKIT.RAID_WARNING or 8959 },
-    { kind = "kit", key = "Ready check", soundKitID = SOUNDKIT and SOUNDKIT.READY_CHECK or 8960 },
-    { kind = "kit", key = "Alarm clock 1", soundKitID = SOUNDKIT and SOUNDKIT.ALARM_CLOCK_WARNING_1 or 18871 },
-    { kind = "kit", key = "Alarm clock 2", soundKitID = SOUNDKIT and SOUNDKIT.ALARM_CLOCK_WARNING_2 or 12867 },
-    { kind = "kit", key = "Alarm clock 3", soundKitID = SOUNDKIT and SOUNDKIT.ALARM_CLOCK_WARNING_3 or 12889 },
-    { kind = "kit", key = "Battle.net notification", soundKitID = SOUNDKIT and SOUNDKIT.UI_BNET_TOAST or 18019 },
-    { kind = "kit", key = "Power aura", soundKitID = SOUNDKIT and SOUNDKIT.UI_POWER_AURA_GENERIC or 23287 },
-    { kind = "kit", key = "Quest complete", soundKitID = SOUNDKIT and SOUNDKIT.UI_AUTO_QUEST_COMPLETE or 23404 },
-    { kind = "kit", key = "Countdown finished", soundKitID = SOUNDKIT and SOUNDKIT.UI_BATTLEGROUND_COUNTDOWN_FINISHED or 25478 },
+    { key = "Raid warning", soundKitID = SOUNDKIT and SOUNDKIT.RAID_WARNING or 8959 },
+    { key = "Ready check", soundKitID = SOUNDKIT and SOUNDKIT.READY_CHECK or 8960 },
+    { key = "Alarm clock 1", soundKitID = SOUNDKIT and SOUNDKIT.ALARM_CLOCK_WARNING_1 or 18871 },
+    { key = "Alarm clock 2", soundKitID = SOUNDKIT and SOUNDKIT.ALARM_CLOCK_WARNING_2 or 12867 },
+    { key = "Alarm clock 3", soundKitID = SOUNDKIT and SOUNDKIT.ALARM_CLOCK_WARNING_3 or 12889 },
+    { key = "Battle.net notification", soundKitID = SOUNDKIT and SOUNDKIT.UI_BNET_TOAST or 18019 },
+    { key = "Power aura", soundKitID = SOUNDKIT and SOUNDKIT.UI_POWER_AURA_GENERIC or 23287 },
+    { key = "Quest complete", soundKitID = SOUNDKIT and SOUNDKIT.UI_AUTO_QUEST_COMPLETE or 23404 },
+    { key = "Countdown finished", soundKitID = SOUNDKIT and SOUNDKIT.UI_BATTLEGROUND_COUNTDOWN_FINISHED or 25478 },
+    { key = "Ping", soundKitID = SOUNDKIT and SOUNDKIT.MAP_PING or 3175 },
+    { key = "Raid boss warning", soundKitID = SOUNDKIT and SOUNDKIT.RAID_BOSS_EMOTE_WARNING or 12197 },
+    { key = "Raid boss whisper", soundKitID = SOUNDKIT and SOUNDKIT.UI_RAID_BOSS_WHISPER_WARNING or 37666 },
+    { key = "GM warning", soundKitID = SOUNDKIT and SOUNDKIT.GM_CHAT_WARNING or 15273 },
+    { key = "Whisper", soundKitID = SOUNDKIT and SOUNDKIT.TELL_MESSAGE or 3081 },
+    { key = "Queue ready", soundKitID = SOUNDKIT and SOUNDKIT.PVP_THROUGH_QUEUE or 8459 },
+    { key = "Role check", soundKitID = SOUNDKIT and SOUNDKIT.LFG_ROLE_CHECK or 17317 },
+    { key = "Loss of control", soundKitID = SOUNDKIT and SOUNDKIT.UI_LOSS_OF_CONTROL_START or 34468 },
+    { key = "Group invite", soundKitID = SOUNDKIT and SOUNDKIT.IG_PLAYER_INVITE or 880 },
+    { key = "Tutorial popup", soundKitID = SOUNDKIT and SOUNDKIT.TUTORIAL_POPUP or 7355 },
 }
-local NOTIFICATION_SOUND_CHOICES = {}
 local NOTIFICATION_MEDIA_PREFIX = "media:"
 
 local function sharedMediaLibrary()
@@ -283,65 +299,9 @@ local function sharedMediaLibrary()
 end
 
 local function fetchSharedMediaSound(name)
-    if type(name) ~= "string" or name == "" then return nil end
-    local library = sharedMediaLibrary()
-    if not (library and type(library.Fetch) == "function") then return nil end
-    local ok, path = pcall(library.Fetch, library, "sound", name, true)
-    if ok and type(path) == "string" and path ~= "" then return path end
+    local fallback = ns.AuraSoundFallback
+    if fallback and fallback.GetMediaSoundFile then return fallback.GetMediaSoundFile(name) end
 end
-
-function ns.refreshNotificationSoundChoices(missingName)
-    wipe(NOTIFICATION_SOUND_CHOICES)
-    local known = {}
-    local required = {}
-    if type(missingName) == "string" and missingName ~= "" then required[missingName] = true end
-    for _, category in ipairs({ "auras", "items", "skills" }) do
-        for _, rule in ipairs(type(WoWraVoxDB) == "table" and WoWraVoxDB[category] or {}) do
-            for _, eventKey in ipairs(category == "auras" and { "apply", "expire" } or { "ready" }) do
-                local name = rule[eventKey .. "SoundMediaName"]
-                if type(name) == "string" and name ~= "" then required[name] = true end
-            end
-        end
-    end
-    for _, choice in ipairs(BLIZZARD_NOTIFICATION_SOUND_CHOICES) do
-        table.insert(NOTIFICATION_SOUND_CHOICES, choice)
-    end
-
-    local library = sharedMediaLibrary()
-    local names
-    if library and type(library.List) == "function" then
-        local ok, listed = pcall(library.List, library, "sound")
-        if ok and type(listed) == "table" then names = listed end
-    end
-    for _, name in ipairs(names or {}) do
-        local path = fetchSharedMediaSound(name)
-        if type(name) == "string" and name ~= "" and path and not known[name] then
-            table.insert(NOTIFICATION_SOUND_CHOICES, {
-                kind = "media", key = name, mediaName = name,
-                value = NOTIFICATION_MEDIA_PREFIX .. name,
-            })
-            known[name] = true
-        end
-    end
-    for name in pairs(required) do
-        if not known[name] then
-            table.insert(NOTIFICATION_SOUND_CHOICES, {
-                kind = "media", key = name, mediaName = name,
-                value = NOTIFICATION_MEDIA_PREFIX .. name,
-                missing = fetchSharedMediaSound(name) == nil,
-            })
-        end
-    end
-end
-
-local function notificationSoundChoiceForValue(value)
-    for _, choice in ipairs(NOTIFICATION_SOUND_CHOICES) do
-        local choiceValue = choice.kind == "media" and choice.value or choice.soundKitID
-        if choiceValue == value then return choice end
-    end
-end
-
-ns.refreshNotificationSoundChoices()
 
 local NOTIFICATION_CUE_CHOICES = {
     { value = "none", label = "No category cue" },
@@ -394,11 +354,7 @@ function ns.refreshScreenFontChoices()
         known[choice.key] = true
     end
 
-    local lsm
-    if type(LibStub) == "function" or type(LibStub) == "table" then
-        local ok, library = pcall(LibStub, "LibSharedMedia-3.0", true)
-        if ok and type(library) == "table" then lsm = library end
-    end
+    local lsm = sharedMediaLibrary()
     if not (lsm and type(lsm.List) == "function" and type(lsm.Fetch) == "function") then return end
 
     local ok, names = pcall(lsm.List, lsm, "font")
@@ -423,12 +379,83 @@ local function L(text)
 end
 ns.L = L
 
-local function notificationSoundChoiceText(choice)
-    if choice.kind == "media" then
-        return choice.key .. (choice.missing and " (missing)" or "")
+local SoundPicker = {}
+
+function SoundPicker.catalog()
+    if SoundPicker.cache then return SoundPicker.cache end
+    local items, labels, extra, isExtra = {}, {}, {}, {}
+    local function add(value, text)
+        if labels[value] then return end
+        labels[value] = text
+        items[#items + 1] = { value = value, text = text }
     end
-    return L(choice.key)
+    items[1] = { text = "Blizzard" }
+    for _, kit in ipairs(BLIZZARD_NOTIFICATION_SOUND_CHOICES) do
+        add(kit.soundKitID, L(kit.key))
+    end
+    local clips = ns.AuraSoundFallback and ns.AuraSoundFallback.categorySoundFiles
+    if clips then items[#items + 1] = { text = "WoWraVox" } end
+    for _, cue in ipairs(NOTIFICATION_CUE_CHOICES) do
+        if clips and clips[cue.value] then
+            add(NOTIFICATION_MEDIA_PREFIX .. "WoWraVox:" .. cue.value, L(cue.label))
+        end
+    end
+    -- Several Blizzard constants can refer to the same kit.
+    local names = {}
+    for key, id in pairs(SOUNDKIT or {}) do
+        if type(key) == "string" and type(id) == "number" and id > 0 and not labels[id]
+            and (not names[id] or key < names[id]) then names[id] = key end
+    end
+    for id, key in pairs(names) do
+        labels[id] = key
+        isExtra[id] = true
+        extra[#extra + 1] = { text = key, value = id }
+    end
+    table.sort(extra, function(a, b) return a.text < b.text end)
+    SoundPicker.cache = { items = items, labels = labels, extra = extra, isExtra = isExtra }
+    return SoundPicker.cache
 end
+
+function SoundPicker.label(value)
+    local text = SoundPicker.catalog().labels[value]
+    if text then return text end
+    if type(value) ~= "string" then return tostring(value) end
+    local name = value:sub(#NOTIFICATION_MEDIA_PREFIX + 1)
+    return name .. (fetchSharedMediaSound(name) and "" or L(" (missing)"))
+end
+
+-- Sound packs may register after the options panel was created.
+function SoundPicker.choices()
+    local items, seen, names = {}, {}, {}
+    for i, item in ipairs(SoundPicker.catalog().items) do items[i] = item end
+    local library = sharedMediaLibrary()
+    if library then
+        for _, method in ipairs({ "List", "HashTable" }) do
+            local ok, entries = pcall(library[method], library, "sound")
+            if ok and type(entries) == "table" then
+                for k, v in pairs(entries) do
+                    local name = method == "List" and v or k
+                    if type(name) == "string" and name:lower() ~= "none" and not seen[name]
+                        and fetchSharedMediaSound(name) then
+                        seen[name] = true
+                        names[#names + 1] = name
+                    end
+                end
+            end
+        end
+    end
+    if #names > 0 then
+        table.sort(names, function(a, b) return a:lower() < b:lower() end)
+        items[#items + 1] = { text = "SharedMedia" }
+        for _, name in ipairs(names) do
+            items[#items + 1] = { text = name, value = NOTIFICATION_MEDIA_PREFIX .. name }
+        end
+    end
+    return items
+end
+
+-- A ticked CheckButton answers true or 1 from GetChecked().
+function ns.isChecked(value) return value == true or value == 1 end
 
 local function trim(value)
     return (tostring(value or ""):gsub("^%s*(.-)%s*$", "%1"))
@@ -876,8 +903,6 @@ function ns.normalizeScreenProfile(raw, fallbackEnabled, fallbackText, settings)
     profile.font = ns.getScreenFontChoiceByKey(profile.font or settings.screenFont).key
     profile.size = ns.getScreenSizeValue(profile.size or settings.screenSize)
     profile.style = ns.getScreenStyleChoice(profile.style).key
-    -- Older profiles used Pop as the default. The glow settings mark profiles migrated to the new default.
-    if type(profile.glow) ~= "table" and profile.animation == "pop" then profile.animation = "popGlow" end
     profile.animation = ns.getScreenAnimationChoice(profile.animation).key
     profile.glow = ns.normalizeScreenGlow(profile.glow)
     profile.color = ns.copyScreenColor(profile.color)
@@ -966,8 +991,7 @@ function ns.normalizeNotificationSettings(rule, category)
     end
     if category == "auras" then
         rule.stackThresholdEnabled = rule.stackThresholdEnabled == true
-        local stackThreshold = tonumber(rule.stackThreshold) or 3
-        rule.stackThreshold = math.max(1, math.min(999, math.floor(stackThreshold + 0.5)))
+        rule.stackThreshold = ns._Aura.stackThreshold(rule)
         rule.stacksReachedEnabled = rule.stacksReachedEnabled == true
         rule.stacksReachedMessage = type(rule.stacksReachedMessage) == "string" and rule.stacksReachedMessage or ""
         rule.stacksReachedSoundEnabled = rule.stacksReachedSoundEnabled == true
@@ -1133,15 +1157,6 @@ function ns.normalizeItemRule(rule)
     end
 end
 
-function ns.normalizeTargetRule(rule)
-    if type(rule) ~= "table" then return end
-    rule.autoAnnounceTarget = nil
-    rule.otherTargetMessage = nil
-    rule.targetMessage = nil
-    rule.combatCastByAuraID = nil
-    rule.defensiveMappingVersion = nil
-end
-
 -- Built-in presets (Defaults.lua, builtin = true), currently the Bloodlust rule: always present, cannot be
 -- deleted, and their default triggers cannot be removed.  Everything else (texts, voice, on/off) stays editable.
 -- Idempotent: runs on every load for every profile.
@@ -1197,50 +1212,6 @@ function ns.isBuiltinTrigger(rule, spellID)
     return false
 end
 
--- Holy Armaments (432459 Holy Bulwark / 432472 Sacred Weapon) used to be a linked "shared charge" pair.
--- Both spells draw from one charge pool, so the 432459 rule now announces every regained charge on its own
--- (trigger chargeGained) and the partner is disabled, not deleted: two active rules would announce each charge
--- twice. Name and message change only while they are still the swapped or generated defaults. Idempotent,
--- because the link fields are dropped.
-function ns.migrateSharedChargeRules(rules)
-    local byID = {}
-    for _, rule in ipairs(rules or {}) do
-        if type(rule) == "table" and rule.id ~= nil then byID[tostring(rule.id)] = rule end
-    end
-    for _, rule in ipairs(rules or {}) do
-        local partner = type(rule) == "table" and tonumber(rule.spellID) == 432459
-            and rule.sharedChargePartnerID ~= nil and byID[tostring(rule.sharedChargePartnerID)]
-        if partner and partner ~= rule and tonumber(partner.spellID) == 432472 then
-            local names = { ["Holy Bulwark"] = true, ["Sacred Weapon"] = true, ["Spell 432459"] = true }
-            if C_Spell and C_Spell.GetSpellName then
-                for _, id in ipairs({ 432459, 432472 }) do
-                    local ok, name = pcall(C_Spell.GetSpellName, id)
-                    if ok and not (issecretvalue and issecretvalue(name)) and type(name) == "string" then
-                        names[name] = true
-                    end
-                end
-            end
-            local generatedMessage = false
-            for name in pairs(names) do
-                if rule.message == name .. " ready" or rule.message == name .. " " .. L("ready") then
-                    generatedMessage = true
-                end
-            end
-            if names[rule.name] then rule.name = "Holy Armaments" end
-            if generatedMessage then rule.message = "Holy Armaments " .. L("ready") end
-            rule.triggerType = "chargeGained"
-            partner.enabled = false
-        end
-    end
-    for _, rule in ipairs(rules or {}) do
-        if type(rule) == "table" then
-            rule.sharedChargePartnerID = nil
-            rule.sharedChargeSourceSpellID = nil
-            rule.fallbackMessage = nil
-        end
-    end
-end
-
 function ns.registerNewRule(rule, category)
     local usedIDs = {}
     for _, rules in ipairs({ WoWraVoxDB.auras, WoWraVoxDB.items, WoWraVoxDB.skills }) do
@@ -1250,7 +1221,6 @@ function ns.registerNewRule(rule, category)
     WoWraVoxDB.nextRuleID = nextRuleID
     ns.normalizeRuleScreenProfiles(rule, category, WoWraVoxDB.settings)
     ns.normalizeNotificationSettings(rule, category)
-    if category == "auras" then ns.normalizeTargetRule(rule) end
 end
 
 function ns.migrateRemovedDefensiveDefaults(source)
@@ -1272,10 +1242,6 @@ end
 local function normalizeAuraTrackerData(data)
     if type(data) ~= "table" then return end
     local tracker = type(data.auraTracker) == "table" and data.auraTracker or {}
-    -- The icon window is gone: its layout fields from older saves are dropped. Only the seal family stays here.
-    for _, field in ipairs({ "size", "spacing", "groups", "freeIcons", "visibilityByEntry", "showCountdown", "showName", "showStacks" }) do
-        tracker[field] = nil
-    end
     tracker.sealNameFilter = type(tracker.sealNameFilter) == "string" and tracker.sealNameFilter or nil
 
     local families = type(tracker.families) == "table" and tracker.families or {}
@@ -1320,18 +1286,12 @@ end
 local function initializeDatabase()
     if type(WoWraVoxDB) ~= "table" then WoWraVoxDB = ns.CreateStarterDatabase() end
 
-    if WoWraVoxDB.version == 2 or WoWraVoxDB.version == 3 or WoWraVoxDB.version == 4 then
-        WoWraVoxDB.version = DB_VERSION
-    end
-
     if WoWraVoxDB.version ~= DB_VERSION
         or type(WoWraVoxDB.auras) ~= "table"
         or type(WoWraVoxDB.items) ~= "table" then
-        print("|cffff4040WoWraVox:|r gespeicherte Konfiguration nicht erkannt; Add-on pausiert.")
+        print("|cffff4040WoWraVox:|r " .. L("Saved configuration not recognized; add-on paused."))
         return false
     end
-
-    WoWraVoxDB.spellSearchIndex = nil
 
     WoWraVoxDB.settings = type(WoWraVoxDB.settings) == "table" and WoWraVoxDB.settings or {}
     local settings = WoWraVoxDB.settings
@@ -1369,7 +1329,6 @@ local function initializeDatabase()
         rule.applyEnabled = rule.applyEnabled == true
         rule.applyMessage = type(rule.applyMessage) == "string" and rule.applyMessage or ""
         rule.oneEffect = rule.oneEffect == true
-        ns.normalizeTargetRule(rule)
         ns._Aura.normalizeCastMap(rule)
         ns._Aura.normalizeCategoryMap(rule)
         rule.applySoundEnabled = rule.applySoundEnabled == true
@@ -1424,7 +1383,6 @@ local function initializeDatabase()
         ns.normalizeNotificationSettings(rule, "skills")
         ns.normalizeRuleScreenProfiles(rule, "skills", settings)
     end
-    ns.migrateSharedChargeRules(WoWraVoxDB.skills)
 
     WoWraVoxDB.nextRuleID = nextRuleID
 
@@ -1435,8 +1393,6 @@ function ns.NormalizeAllProfiles()
     local voicesMatched = false
     if not ns.Profiles or not ns.Profiles.ForEachProfileData then return end
     ns.Profiles.ForEachProfileData(function(data)
-        data.spellSearchIndex = nil
-        if data.version == 2 or data.version == 3 or data.version == 4 then data.version = DB_VERSION end
         if data.version == DB_VERSION then
             data.settings = type(data.settings) == "table" and data.settings or {}
             normalizeAuraTrackerData(data)
@@ -1454,7 +1410,6 @@ function ns.NormalizeAllProfiles()
                         if category == "auras" then
                             rule.spellIDs = copyIDs(rule.spellIDs or (rule.spellID and { tonumber(rule.spellID) } or {}))
                             rule.oneEffect = rule.oneEffect == true
-                            ns.normalizeTargetRule(rule)
                             ns._Aura.normalizeCastMap(rule)
                             ns._Aura.normalizeCategoryMap(rule)
                         end
@@ -1465,7 +1420,6 @@ function ns.NormalizeAllProfiles()
                         if category == "skills" then ns.SkillTracking.NormalizeRule(rule) end
                     end
                 end
-                if category == "skills" then ns.migrateSharedChargeRules(rules) end
                 if ns.MatchVoicesToLocale(rules) then voicesMatched = true end
             end
         end
@@ -1845,16 +1799,17 @@ function ns.spellSearch.openBook(input)
     optionsFrame:SetFrameStrata("LOW")
 end
 
+local function rawIndex(object, key) return object[key] end -- named so pcall needs no closure (hot path)
+
 local function safeAuraField(aura, key)
     if not aura then return nil, true end
-    local ok, value = pcall(function() return aura[key] end)
+    local ok, value = pcall(rawIndex, aura, key)
     if not ok or (issecretvalue and issecretvalue(value))
         or (type(value) == "table" and issecrettable and issecrettable(value)) then
         return nil, false
     end
     return value, true
 end
-ns._Aura.readAuraField = safeAuraField
 
 local function getAura(spellID)
     if ns._Aura.sim then return ns._Aura.sim.getAura(spellID) end -- /wvdebug sim (Simulation.lua)
@@ -2066,12 +2021,12 @@ function ns._Aura.flushTTS()
         for index = 2, #batch.texts do
             text = text .. (text:match("[%.!?:;,]%s*$") and " " or ". ") .. batch.texts[index]
         end
-        if #batch.texts > 1 and ns.AuraSoundFallback then
+        if #batch.texts > 1 and ns._Aura.debugOn() then
             ns.AuraSoundFallback.Log("TTS-COALESCE", string.format("messages=%d voice=%s", #batch.texts, tostring(batch.voiceID)))
         end
         local ok, status = playTTS(batch.voiceID, text, batch.volume, batch.speed)
-        if not ok then
-            if ns.AuraSoundFallback then ns.AuraSoundFallback.Log("TTS-FAILURE", "deferred status=" .. tostring(status)) end
+        if not ok and ns._Aura.debugOn() then
+            ns.AuraSoundFallback.Log("TTS-FAILURE", "deferred status=" .. tostring(status))
         end
     end
 end
@@ -2838,7 +2793,8 @@ function ns._Aura.hasStackRules()
 end
 
 function ns._Aura.stackThreshold(rule)
-    return math.max(1, math.min(999, math.floor((tonumber(rule.stackThreshold) or 3) + 0.5)))
+    local maximum = rule.presetID == "seal-echoes" and 3 or 999
+    return math.max(1, math.min(maximum, math.floor((tonumber(rule.stackThreshold) or 3) + 0.5)))
 end
 
 function ns._Aura.stackRuleMatches(rule, spellID)
@@ -2961,7 +2917,7 @@ function ns._Aura.clearEventState(spellID)
 end
 
 function ns._Aura.logDedupe(rule, spellID, sourceEvent, reason)
-    if ns.AuraSoundFallback then
+    if ns._Aura.debugOn() then
         ns.AuraSoundFallback.Log("AURA-DEDUPE", string.format("rule=%s aura=%s source=%s reason=%s combat=%s",
             tostring(rule and rule.id or "?"), tostring(spellID), tostring(sourceEvent or "?"), tostring(reason),
             tostring(InCombatLockdown and InCombatLockdown() or false)))
@@ -3190,7 +3146,7 @@ ns.markerTimerApi = {
     emit = function(ruleID, spellID, markerKey, info)
         for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
             if rule.id == ruleID then
-                if ns.AuraSoundFallback then ns.AuraSoundFallback.Log("MARKER-FIRE", string.format(
+                if ns._Aura.debugOn() then ns.AuraSoundFallback.Log("MARKER-FIRE", string.format(
                     "rule=%s spell=%s marker=%s estimated=%s start=%s duration=%s",
                     tostring(ruleID), tostring(spellID), tostring(markerKey), tostring(info and info.estimated),
                     tostring(info and info.start), tostring(info and info.duration))) end
@@ -3300,18 +3256,6 @@ function ns.markerSignature(rule, markers)
     return table.concat(parts, ",") .. "|" .. tostring(rule.durationOverride)
 end
 
--- True when every trigger of the group was seen without a duration (a stance, a form, a permanent buff) and the
--- user set none: such a group has nothing to time, the editor shows Start and End without a timeline.
-function ns.ruleWithoutDuration(rule)
-    if not (rule and type(rule.spellIDs) == "table" and #rule.spellIDs > 0) or tonumber(rule.durationOverride) then return false end
-    local store = learnedDurations()
-    if not store then return false end
-    for _, id in ipairs(rule.spellIDs) do
-        if store[id] ~= 0 then return false end
-    end
-    return true
-end
-
 function ns.updateMarkerTimers(rule, spellID, presence, expiration, readableDuration, isBaseline, permanent, estimatedTiming, timingSource)
     if not (markerTimers and rule and rule.id) or presence == "unknown" then return end
     local seenID = spellID
@@ -3330,7 +3274,7 @@ function ns.updateMarkerTimers(rule, spellID, presence, expiration, readableDura
         if sources[spellID] == seenID then
             sources[spellID] = nil
             markerTimers:Update(rule.id, spellID, { active = false })
-            if ns.AuraSoundFallback then ns.AuraSoundFallback.Log("MARKER-STOP", string.format(
+            if ns._Aura.debugOn() then ns.AuraSoundFallback.Log("MARKER-STOP", string.format(
                 "rule=%s spell=%s source=%s", tostring(rule.id), tostring(spellID), tostring(seenID))) end
         end
         return
@@ -3399,7 +3343,7 @@ function ns.updateMarkerTimers(rule, spellID, presence, expiration, readableDura
             end
         end
     end
-    if run ~= previous and ns.AuraSoundFallback then ns.AuraSoundFallback.Log("MARKER-PLAN", string.format(
+    if run ~= previous and ns._Aura.debugOn() then ns.AuraSoundFallback.Log("MARKER-PLAN", string.format(
         "rule=%s spell=%s source=%s timingSource=%s start=%.2f duration=%s estimated=%s baseline=%s",
         tostring(rule.id), tostring(spellID), tostring(seenID), tostring(timingSource), start, tostring(duration),
         tostring(estimated), tostring(isBaseline == true))) end
@@ -3579,7 +3523,7 @@ local function scanAuraTrackerSeals(nameFilter)
         normalizeAuraTrackerData(WoWraVoxDB)
         syncAuraTrackerSealRule()
         if ns.AuraCDM and type(ns.AuraCDM.RefreshSignals) == "function" then
-            pcall(ns.AuraCDM.RefreshSignals)
+            ns.safeCall(ns.AuraCDM.RefreshSignals)
         end
     end
     local familyRule = family and family.ruleID and findAuraRuleByID(family.ruleID)
@@ -3659,6 +3603,17 @@ auraTracker.observeSealMappings = observeSealMappingsFromCDM
 auraTracker.scanSeals = scanAuraTrackerSeals
 end
 
+-- True when the rule is enabled for this spec and has any output that needs its spells watched.
+function ns._Aura.ruleIsWatched(rule)
+    return rule.enabled and ns.Profiles.RuleMatchesCurrentSpecialization(rule)
+        and (rule.applyEnabled or rule.expireEnabled or rule.applySoundEnabled or rule.expireSoundEnabled
+        or rule.beforeExpireEnabled or rule.beforeExpireSoundEnabled
+        or ns._Aura.hasApplyCue(rule) or (rule.expireCategory or "none") ~= "none"
+        or ns.getRuleScreenProfile(rule, "apply").enabled or ns.getRuleScreenProfile(rule, "expire").enabled
+        or ns.getRuleScreenProfile(rule, "beforeExpire").enabled
+        or ns.ruleHasMarkerOutput(rule) or rule.stackThresholdEnabled == true)
+end
+
 local rebuildAuraWatchesInner
 local function rebuildAuraWatches()
     rebuildAuraWatchesInner()
@@ -3668,17 +3623,7 @@ end
 function rebuildAuraWatchesInner()
     wipe(auraWatchBySpellID)
     for _, rule in ipairs(WoWraVoxDB.auras) do
-        local applyScreen = ns.getRuleScreenProfile(rule, "apply")
-        local expireScreen = ns.getRuleScreenProfile(rule, "expire")
-        local beforeExpireScreen = ns.getRuleScreenProfile(rule, "beforeExpire")
-        local ruleID = tostring(rule.id)
-        local ruleActive = rule.enabled and ns.Profiles.RuleMatchesCurrentSpecialization(rule)
-            and (rule.applyEnabled or rule.expireEnabled or rule.applySoundEnabled or rule.expireSoundEnabled
-            or rule.beforeExpireEnabled or rule.beforeExpireSoundEnabled
-            or ns._Aura.hasApplyCue(rule) or (rule.expireCategory or "none") ~= "none"
-            or applyScreen.enabled or expireScreen.enabled or beforeExpireScreen.enabled
-            or ns.ruleHasMarkerOutput(rule) or rule.stackThresholdEnabled == true)
-        if ruleActive then
+        if ns._Aura.ruleIsWatched(rule) then
             local watchIDs = rule.spellIDs
             if ns.SpellRanks then
                 watchIDs = {}
@@ -3705,16 +3650,7 @@ function rebuildAuraWatchesInner()
         end
     end
     for rule, states in pairs(ns._Aura.eventStates) do
-        local applyScreen = ns.getRuleScreenProfile(rule, "apply")
-        local expireScreen = ns.getRuleScreenProfile(rule, "expire")
-        local beforeExpireScreen = ns.getRuleScreenProfile(rule, "beforeExpire")
-        local ruleActive = rule.enabled and ns.Profiles.RuleMatchesCurrentSpecialization(rule)
-            and (rule.applyEnabled or rule.expireEnabled or rule.applySoundEnabled or rule.expireSoundEnabled
-            or rule.beforeExpireEnabled or rule.beforeExpireSoundEnabled
-            or ns._Aura.hasApplyCue(rule) or (rule.expireCategory or "none") ~= "none"
-            or applyScreen.enabled or expireScreen.enabled or beforeExpireScreen.enabled
-            or ns.ruleHasMarkerOutput(rule) or rule.stackThresholdEnabled == true)
-        if not ruleActive then
+        if not ns._Aura.ruleIsWatched(rule) then
             ns._Aura.eventStates[rule] = nil
         else
             for spellID in pairs(states) do
@@ -3766,7 +3702,7 @@ end
 function ns._Aura.logCastDiagnostic(castGUID, castSpellID, selfBuffStatus, identityMatches)
     if not (ns.AuraSoundFallback and ns.AuraSoundFallback.debugEnabled == true) then return end
     ns.AuraSoundFallback.Log("AURA-CAST", string.format("cast=%s guid=%s identity=%s selfbuff=%s",
-        tostring(castSpellID), ns._Aura.safeCastGUID(castGUID), ns._Aura.formatCastDebugMatches(identityMatches),
+        tostring(castSpellID), ns._Aura.safeCastGUID(castGUID), ns._Aura.formatCastDebugMatches(identityMatches or ns._Aura.EMPTY),
         tostring(selfBuffStatus)))
 end
 
@@ -3943,7 +3879,8 @@ function ns._Aura.handleCast(unit, castGUID, castSpellID)
     local hidden = ns._Aura.aurasAreSecret()
     castGUID = ns._Aura.readableString(castGUID)
     local selfBuffStatus = ns._Aura.getSelfBuffStatus(castSpellID)
-    local identityMatches = {}
+    -- Only collected for the debug log; every player cast passes here.
+    local identityMatches = ns.AuraSoundFallback and ns.AuraSoundFallback.debugEnabled == true and {} or nil
     for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
         if rule.enabled and ns.Profiles.RuleMatchesCurrentSpecialization(rule) then
             local announced = false
@@ -3958,7 +3895,7 @@ function ns._Aura.handleCast(unit, castGUID, castSpellID)
                 if auraID and (auraID == exactID or not exactID
                     and ns.RuleSpellMatches(rule, ns._Aura.castIDFor(rule, auraID), castSpellID)) and not announced then
                     announced = true
-                    table.insert(identityMatches, tostring(rule.id or "?") .. ":" .. tostring(auraID))
+                    if identityMatches then identityMatches[#identityMatches + 1] = tostring(rule.id or "?") .. ":" .. tostring(auraID) end
                     if selfBuffStatus ~= "false" then
                         local trackID, now = ns.TrackID(rule, auraID), GetTime()
                         ns._Aura.lastTimelineCasts = ns._Aura.lastTimelineCasts or setmetatable({}, { __mode = "k" })
@@ -4003,7 +3940,7 @@ function ns._Aura.handleCast(unit, castGUID, castSpellID)
                                 ns.markerTimers:Restart(rule.id, trackID, now, true)
                                 ns.updateMarkerTimers(rule, auraID, "active", nil, nil, false, false, true, "SELF_CAST")
                             end
-                            if ns.AuraSoundFallback then ns.AuraSoundFallback.Log("AURA-REFRESH", string.format(
+                            if ns._Aura.debugOn() then ns.AuraSoundFallback.Log("AURA-REFRESH", string.format(
                                 "rule=%s spell=%s cast=%s", tostring(rule.id), tostring(trackID), tostring(castSpellID))) end
                             if hidden and ns._Aura.addonCanSpeak(auraID, rule) then
                                 sayAura(auraID, "apply", "UNIT_SPELLCAST_SUCCEEDED", castGUID, rule)
@@ -4227,7 +4164,7 @@ function ns._Aura.cdmSignal(spellIDs, active, info)
         state.timingRestored = nil
         state.baselineUnknown = false
         ns._Aura.cdmRestart(spellID)
-        if ns.AuraSoundFallback then ns.AuraSoundFallback.Log("AURA-REFRESH", string.format(
+        if ns._Aura.debugOn() then ns.AuraSoundFallback.Log("AURA-REFRESH", string.format(
             "spell=%s source=CDM instance=%s", tostring(spellID), tostring(info.instanceID))) end
     end
     if remaining then
@@ -5011,8 +4948,8 @@ updatePreviewButtons = function()
         if row.preview and row.text then
             local iconChecked = row.iconEnabled and row.iconEnabled:GetChecked()
             local textChecked = row.enabled:GetChecked()
-            local hasIcon = iconChecked == true or iconChecked == 1
-            local hasText = (textChecked == true or textChecked == 1) and trim(row.text:GetText()) ~= ""
+            local hasIcon = ns.isChecked(iconChecked)
+            local hasText = (ns.isChecked(textChecked)) and trim(row.text:GetText()) ~= ""
             ns.setScreenPreviewButtonState(row, hasText or hasIcon)
         end
     end
@@ -5222,7 +5159,8 @@ local function createVoiceDropdown(parent, point, relativeTo, x, y, onChange)
     return dropdown
 end
 
-local function makeVolumeSlider(parent, point, relativeTo, x, y, onChange, minValue, maxValue, valueStep, width)
+-- lowText / highText (optional): replace the template's min / max captions ("" hides them).
+local function makeVolumeSlider(parent, point, relativeTo, x, y, onChange, minValue, maxValue, valueStep, width, lowText, highText)
     local slider = CreateFrame("Slider", nil, parent, "OptionsSliderTemplate")
     slider:SetPoint(point, relativeTo, point, x, y)
     slider:SetSize(width or 150, 18)
@@ -5240,6 +5178,8 @@ local function makeVolumeSlider(parent, point, relativeTo, x, y, onChange, minVa
     -- Low/High captions: the template hangs them 3 px up into the track; leave air below it.
     if slider.Low then slider.Low:ClearAllPoints(); slider.Low:SetPoint("TOPLEFT", slider, "BOTTOMLEFT", 0, -6) end
     if slider.High then slider.High:ClearAllPoints(); slider.High:SetPoint("TOPRIGHT", slider, "BOTTOMRIGHT", 0, -6) end
+    if lowText and slider.Low then slider.Low:SetText(lowText) end
+    if highText and slider.High then slider.High:SetText(highText) end
     return slider
 end
 
@@ -5666,7 +5606,7 @@ function refreshList()
             row.toggle:SetScript("OnClick", function(self)
                 local target = self:GetParent().rule
                 local checked = self:GetChecked()
-                target.enabled = checked == true or checked == 1
+                target.enabled = ns.isChecked(checked)
                 if self:GetParent().category == "auras" then
                     rebuildAuraWatches()
                     syncAllAuras(true)
@@ -5741,7 +5681,7 @@ function refreshList()
             row.icon:SetTexture(ns.resolveScreenIcon(rule, "apply") or (info and info.iconID) or "Interface\\Icons\\INV_Misc_QuestionMark")
             local triggerText = rule.applyEnabled and L("Apply") or ""
             if rule.stackThresholdEnabled then
-                local stackText = string.format(L("%d stacks"), math.max(1, math.min(999, math.floor((tonumber(rule.stackThreshold) or 3) + 0.5))))
+                local stackText = string.format(L("%d stacks"), ns._Aura.stackThreshold(rule))
                 triggerText = triggerText .. (triggerText ~= "" and " · " or "") .. stackText
             end
             if rule.expireEnabled then triggerText = triggerText .. (triggerText ~= "" and " · " or "") .. L("Expire") end
@@ -5798,10 +5738,10 @@ ns.Layout.notificationPanelHasEnabledChannel = function(panel)
     local soundChecked = panel.soundEnabled:GetChecked()
     local screenChecked = panel.screen.enabled:GetChecked()
     local iconChecked = panel.screen.iconEnabled and panel.screen.iconEnabled:GetChecked()
-    return (ttsChecked == true or ttsChecked == 1)
-        or (soundChecked == true or soundChecked == 1)
-        or (screenChecked == true or screenChecked == 1)
-        or (iconChecked == true or iconChecked == 1)
+    return (ns.isChecked(ttsChecked))
+        or (ns.isChecked(soundChecked))
+        or (ns.isChecked(screenChecked))
+        or (ns.isChecked(iconChecked))
 end
 
 -- Heading affordance of a collapsible panel: minus/plus chevron on the left, grey hint on the right.
@@ -5924,8 +5864,8 @@ end
 local function showScreenRow(row, shown)
     if not row then return end
     local textChecked, iconChecked = row.enabled:GetChecked(), row.iconEnabled:GetChecked()
-    local textDetails = shown and (textChecked == true or textChecked == 1)
-    local iconDetails = shown and (iconChecked == true or iconChecked == 1)
+    local textDetails = shown and (ns.isChecked(textChecked))
+    local iconDetails = shown and (ns.isChecked(iconChecked))
     local outputDetails = textDetails or iconDetails
     row.enabled:SetShown(shown)
     row.label:SetShown(shown)
@@ -5951,9 +5891,7 @@ local function layoutNotificationPanel(panel, y)
     local frame = panel.frame
     local frameWidth = math.max(1, auraEditor:GetWidth() - 16)
     local cols = ns.Layout.getColumns(frameWidth)
-    local combatOffset = 0 -- the combat hint lives in the category tooltip now (no extra text row)
-    local screenY = -112 - combatOffset
-    if panel.warningPercent then screenY = screenY - 36 end
+    local screenY = -112
     frame:ClearAllPoints()
     frame:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", 8, y)
     frame:SetPoint("TOPRIGHT", auraEditor, "TOPRIGHT", -8, y)
@@ -5976,15 +5914,6 @@ local function layoutNotificationPanel(panel, y)
             panel.headerHint:SetPoint("RIGHT", panel.headerButton, "RIGHT", ns.Layout.RIGHT, 0)
         end
     end
-    if panel.warningPercent then
-        panel.warningLabel:ClearAllPoints()
-        panel.warningLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", ns.Layout.ROW_X, -110)
-        panel.warningPercent:ClearAllPoints()
-        panel.warningPercent:SetPoint("TOPLEFT", frame, "TOPLEFT", ns.Layout.FIELD_X, -108)
-        panel.warningPercent:SetSize(180, 18)
-        panel.warningValue:ClearAllPoints()
-        panel.warningValue:SetPoint("LEFT", panel.warningPercent, "RIGHT", 8, 0)
-    end
     panel.ttsEnabled:ClearAllPoints()
     panel.ttsEnabled:SetPoint("TOPLEFT", frame, "TOPLEFT", ns.Layout.ROW_X, -43)
     panel.ttsLabel:ClearAllPoints()
@@ -5993,26 +5922,20 @@ local function layoutNotificationPanel(panel, y)
     panel.ttsTest:SetPoint("TOPRIGHT", frame, "TOPRIGHT", ns.Layout.RIGHT, -42)
     panel.ttsTest:SetSize(ns.Layout.BUTTON_W, 30)
     panel.soundEnabled:ClearAllPoints()
-    panel.soundEnabled:SetPoint("TOPLEFT", frame, "TOPLEFT", ns.Layout.ROW_X, -78 - combatOffset)
+    panel.soundEnabled:SetPoint("TOPLEFT", frame, "TOPLEFT", ns.Layout.ROW_X, -78)
     panel.soundLabel:ClearAllPoints()
     panel.soundLabel:SetPoint("LEFT", panel.soundEnabled, "RIGHT", 6, 0)
     panel.soundTest:ClearAllPoints()
-    panel.soundTest:SetPoint("TOPRIGHT", frame, "TOPRIGHT", ns.Layout.RIGHT, -77 - combatOffset)
+    panel.soundTest:SetPoint("TOPRIGHT", frame, "TOPRIGHT", ns.Layout.RIGHT, -77)
     panel.soundTest:SetSize(ns.Layout.BUTTON_W, 30)
     panel.ttsMessage:ClearAllPoints()
     panel.ttsMessage:SetHeight(30)
     panel.ttsMessage:SetPoint("TOPLEFT", frame, "TOPLEFT", ns.Layout.FIELD_X, -42)
     panel.ttsMessage:SetPoint("RIGHT", panel.ttsTest, "LEFT", -8, 0)
-    if panel.combatHint then
-        panel.combatHint:ClearAllPoints()
-        panel.combatHint:SetPoint("TOPLEFT", frame, "TOPLEFT", ns.Layout.FIELD_X, -75)
-        panel.combatHint:SetPoint("RIGHT", frame, "RIGHT", ns.Layout.RIGHT, 0)
-        panel.combatHint:SetHeight(28)
-    end
     -- Sound row shares the dropdown columns of the screen row below (col1 = Font, col2 = Size); the last
     -- box (channel) ends at the right edge of the text boxes.
-    ns.Layout.placeDropdown(panel.soundChoice, frame, cols.col1, -77 - combatOffset, cols.col1Width)
-    ns.Layout.placeDropdown(panel.soundChannel, frame, cols.col2, -77 - combatOffset, cols.right - cols.col2)
+    ns.Layout.placeDropdown(panel.soundChoice, frame, cols.col1, -77, cols.col1Width)
+    ns.Layout.placeDropdown(panel.soundChannel, frame, cols.col2, -77, cols.right - cols.col2)
 end
 
 function ns.setNotificationPanelShown(panel, shown)
@@ -6025,21 +5948,15 @@ function ns.setNotificationPanelShown(panel, shown)
     end
     if panel.headerButton then panel.headerButton:SetShown(shown and panel.collapsible) end
     local ttsChecked = panel.ttsEnabled:GetChecked()
-    local ttsDetails = shown and expanded and (ttsChecked == true or ttsChecked == 1)
+    local ttsDetails = shown and expanded and (ns.isChecked(ttsChecked))
     panel.ttsEnabled:SetShown(shown and expanded)
     panel.ttsLabel:SetShown(shown and expanded)
-    if panel.combatHint then panel.combatHint:SetShown(false) end
     panel.ttsMessage:SetShown(ttsDetails)
-    if panel.warningPercent then
-        panel.warningLabel:SetShown(shown and expanded)
-        panel.warningPercent:SetShown(shown and expanded)
-        panel.warningValue:SetShown(shown and expanded)
-    end
     local choosingStarterItem = panel.eventKey == "ready" and selectedCategory == "items"
         and selectedItemRule and ns.isEmptyStarter(selectedItemRule)
     panel.ttsTest:SetShown(ttsDetails or (shown and expanded and choosingStarterItem))
     local soundChecked = panel.soundEnabled:GetChecked()
-    local soundDetails = shown and expanded and (soundChecked == true or soundChecked == 1)
+    local soundDetails = shown and expanded and (ns.isChecked(soundChecked))
     panel.soundEnabled:SetShown(shown and expanded)
     panel.soundLabel:SetShown(shown and expanded)
     panel.soundChoice:SetShown(soundDetails)
@@ -6836,8 +6753,6 @@ ns.Layout.layoutEditorFocus = function(isAura)
         auraEditor.oneEffectCheck:SetPoint("TOPLEFT", triggerPanel, "TOPLEFT", ns.Layout.PAD, -49)
         auraEditor.oneEffectLabel:ClearAllPoints()
         auraEditor.oneEffectLabel:SetPoint("LEFT", auraEditor.oneEffectCheck, "RIGHT", 2, 0)
-        auraEditor.allRanksCheck:Hide()
-        auraEditor.allRanksLabel:Hide()
     end
     local showSkill = isSkill and section == "sources"
     local showAuraLearn = isAura and section == "sources" and selectedAuraRule and not selectedAuraRule.builtin
@@ -6953,6 +6868,20 @@ ns.Layout.layoutEditorFocus = function(isAura)
     auraEditor.stackThresholdLabel:SetShown(section == "output" and isAura and auraEditor.outputTab == "stacks")
     auraEditor.stackThresholdBox:SetShown(section == "output" and isAura and auraEditor.outputTab == "stacks")
     auraEditor.stackCountLabel:SetShown(section == "output" and isAura and auraEditor.outputTab == "stacks")
+    local showEchoBubbleControls = section == "output" and isAura and auraEditor.outputTab == "stacks" and echo == true
+    auraEditor.echoBubbleLockButton:SetShown(showEchoBubbleControls)
+    auraEditor.echoBubbleResetButton:SetShown(showEchoBubbleControls)
+    auraEditor.echoBubbleSizeLabel:SetShown(showEchoBubbleControls)
+    auraEditor.echoBubbleSizeSlider:SetShown(showEchoBubbleControls)
+    auraEditor.echoBubbleSizeValue:SetShown(showEchoBubbleControls)
+    local echoAPI = ns.SealEcho
+    local bubbleLocked = echoAPI and echoAPI.IsBubbleLocked and echoAPI.IsBubbleLocked()
+    auraEditor.echoBubbleLockButton:SetText(bubbleLocked and L("Unlock to move/resize") or L("Lock & click through"))
+    local bubbleSize = echoAPI and echoAPI.GetBubbleSize and echoAPI.GetBubbleSize() or 24
+    auraEditor.echoBubbleSizeValue:SetText(tostring(bubbleSize) .. " px")
+    auraEditor.echoBubbleSizeSlider.suppressValueChange = true
+    auraEditor.echoBubbleSizeSlider:SetValue(bubbleSize)
+    auraEditor.echoBubbleSizeSlider.suppressValueChange = false
     auraEditor.echoStartPosition:SetShown(section == "output" and auraEditor.outputTab == "stacks"
         and echo == true and ns.SealEcho.GetStartPosition(rule) ~= nil)
 
@@ -6979,7 +6908,18 @@ ns.Layout.layoutEditorFocus = function(isAura)
                 auraEditor.stackThresholdBox:SetPoint("LEFT", auraEditor.stackThresholdLabel, "RIGHT", 8, 0)
                 auraEditor.stackCountLabel:ClearAllPoints()
                 auraEditor.stackCountLabel:SetPoint("LEFT", auraEditor.stackThresholdBox, "RIGHT", 6, 0)
-                panel, panelTop = panels.stacksReached, -76
+                auraEditor.echoBubbleLockButton:ClearAllPoints()
+                auraEditor.echoBubbleLockButton:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", ns.Layout.PAD, -76)
+                auraEditor.echoBubbleResetButton:ClearAllPoints()
+                auraEditor.echoBubbleResetButton:SetPoint("TOPRIGHT", auraEditor, "TOPRIGHT", ns.Layout.RIGHT, -76)
+                auraEditor.echoBubbleSizeLabel:ClearAllPoints()
+                auraEditor.echoBubbleSizeLabel:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", ns.Layout.PAD, -111)
+                auraEditor.echoBubbleSizeSlider:ClearAllPoints()
+                auraEditor.echoBubbleSizeSlider:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", ns.Layout.PAD + 78, -108)
+                auraEditor.echoBubbleSizeSlider:SetWidth(math.max(120, auraEditor:GetWidth() - 2 * ns.Layout.PAD - 78 - 52))
+                auraEditor.echoBubbleSizeValue:ClearAllPoints()
+                auraEditor.echoBubbleSizeValue:SetPoint("LEFT", auraEditor.echoBubbleSizeSlider, "RIGHT", 8, 0)
+                panel, panelTop = panels.stacksReached, echo and -150 or -76
             end
         elseif isItem or (isSkill and selectedSkillRule and selectedSkillRule.triggerType == "cooldown") then
             timelineHeight = ns.layoutTimeline(skillOutputTop)
@@ -7102,13 +7042,14 @@ ns.Layout.buildEditorSections = function()
         local rule = selectedAura()
         if not (rule and not editorLoading) then return end
         local checked = self:GetChecked()
-        rule.stackThresholdEnabled = checked == true or checked == 1
+        rule.stackThresholdEnabled = ns.isChecked(checked)
         saveDetails()
         rebuildAuraWatches()
         syncAllAuras(true)
     end)
     auraEditor.stackThresholdBox:HookScript("OnEditFocusLost", function()
         if selectedAura() and not editorLoading then
+            saveDetails()
             rebuildAuraWatches()
             syncAllAuras(true)
         end
@@ -7145,14 +7086,6 @@ local function ruleIsCurrent(category, rule)
     return false
 end
 
-local function findBuiltinBloodlustRule()
-    for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
-        if type(rule) == "table" and rule.builtin == true and rule.presetID == "heroism-bloodlust" then
-            return rule
-        end
-    end
-end
-
 -- Keep an existing selection when it still belongs to active profile. Otherwise show the stable built-in
 -- Bloodlust rule first, then the first available category. Add-rule view stays open while pointers are repaired.
 function ns.SelectInitialRule()
@@ -7170,7 +7103,13 @@ function ns.SelectInitialRule()
         return selectedCategory, selectedAuraRule, selectedItemRule, selectedSkillRule
     end
 
-    local bloodlust = findBuiltinBloodlustRule()
+    local bloodlust
+    for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
+        if type(rule) == "table" and rule.builtin == true and rule.presetID == "heroism-bloodlust" then
+            bloodlust = rule
+            break
+        end
+    end
     if bloodlust then
         selectedCategory, selectedAuraRule = "auras", bloodlust
     elseif selectedAuraRule then
@@ -7504,7 +7443,7 @@ local function updateSelectedTriggers()
                 if not (auraRule and parent.spellID) then return end
                 auraRule.rankIDs = type(auraRule.rankIDs) == "table" and auraRule.rankIDs or {}
                 local checked = self:GetChecked()
-                auraRule.rankIDs[parent.spellID] = checked == true or checked == 1
+                auraRule.rankIDs[parent.spellID] = ns.isChecked(checked)
                 rebuildAuraWatches()
                 syncAllAuras(true)
             end)
@@ -7620,7 +7559,6 @@ local function updateSelectedTriggers()
             row.actionButton:Hide()
             row.title:ClearAllPoints()
             row.title:SetPoint("LEFT", row.icon, "RIGHT", 7, 0)
-            row.title:SetPoint("RIGHT", row, "RIGHT", -34, 0)
             row.title:SetPoint("RIGHT", row.ranks, "LEFT", -6, 0)
             local note = state == "pending" and L("loading") or L("invalid")
             row.title:SetText(ns.memberRowText(row.spellName, spellID, note))
@@ -7916,7 +7854,7 @@ ns.SkillTracking.addAuraID = function(rule, spellID, castSpellID, auraName)
         normalizeAuraTrackerData(WoWraVoxDB)
         auraTracker.syncSealRule()
         if ns.AuraCDM and type(ns.AuraCDM.RefreshSignals) == "function" then
-            pcall(ns.AuraCDM.RefreshSignals)
+            ns.safeCall(ns.AuraCDM.RefreshSignals)
         end
         if ns._Aura.rebuildAuraWatches then ns._Aura.rebuildAuraWatches() end
         if ns._Aura.syncAllAuras then ns._Aura.syncAllAuras(true) end
@@ -8145,18 +8083,7 @@ local function createTriggerSearchPopup()
     searchPopup:Hide()
 end
 
-local function saveNotificationPanel(panel, rule, eventKey)
-    local checked = panel.ttsEnabled:GetChecked()
-    if eventKey == "ready" then
-        rule.readyEnabled = checked == true or checked == 1
-        rule.message = panel.ttsMessage:GetText()
-    else
-        rule[eventKey .. "Enabled"] = checked == true or checked == 1
-        rule[eventKey .. "Message"] = panel.ttsMessage:GetText()
-    end
-    checked = panel.soundEnabled:GetChecked()
-    rule[eventKey .. "SoundEnabled"] = checked == true or checked == 1
-    local soundSelection = panel.soundChoice.screenValue
+function SoundPicker.save(rule, eventKey, soundSelection)
     local mediaField = eventKey .. "SoundMediaName"
     if type(soundSelection) == "string" and soundSelection:sub(1, #NOTIFICATION_MEDIA_PREFIX) == NOTIFICATION_MEDIA_PREFIX then
         rule[mediaField] = soundSelection:sub(#NOTIFICATION_MEDIA_PREFIX + 1)
@@ -8164,15 +8091,24 @@ local function saveNotificationPanel(panel, rule, eventKey)
         rule[mediaField] = nil
         rule[eventKey .. "SoundKitID"] = tonumber(soundSelection) or DEFAULT_NOTIFICATION_SOUND_KIT
     end
+end
+
+local function saveNotificationPanel(panel, rule, eventKey)
+    local checked = panel.ttsEnabled:GetChecked()
+    if eventKey == "ready" then
+        rule.readyEnabled = ns.isChecked(checked)
+        rule.message = panel.ttsMessage:GetText()
+    else
+        rule[eventKey .. "Enabled"] = ns.isChecked(checked)
+        rule[eventKey .. "Message"] = panel.ttsMessage:GetText()
+    end
+    checked = panel.soundEnabled:GetChecked()
+    rule[eventKey .. "SoundEnabled"] = ns.isChecked(checked)
+    SoundPicker.save(rule, eventKey, panel.soundChoice.screenValue)
     local channel = panel.soundChannel.screenValue
     rule[eventKey .. "SoundChannel"] = NOTIFICATION_SOUND_CHANNEL_SET[channel] and channel or "Master"
     if panel.categoryChoice then
         rule[eventKey == "expire" and "expireCategory" or "alertCategory"] = panel.categoryChoice.screenValue or "none"
-    end
-    if panel.warningPercent and panel.warningPercentEdited then
-        rule.beforeExpirePercent = math.max(0, math.min(100, math.floor(panel.warningPercent:GetValue() + 0.5)))
-        rule.beforeExpireSeconds = nil
-        panel.warningPercentEdited = false
     end
     saveScreenRowProfile(panel.screen, rule)
 end
@@ -8180,24 +8116,12 @@ end
 local function loadNotificationPanel(panel, rule, eventKey)
     panel.ttsEnabled:SetChecked(eventKey == "ready" and rule.readyEnabled ~= false or rule[eventKey .. "Enabled"])
     panel.ttsMessage:SetText(eventKey == "ready" and rule.message or rule[eventKey .. "Message"] or "")
-    if panel.warningPercent then
-        local legacySeconds = rule.beforeExpirePercent == nil and rule.beforeExpireSeconds
-        local value = legacySeconds and 5 or rule.beforeExpirePercent or 5
-        panel.warningPercentEdited = false
-        panel.warningPercent:SetValue(value)
-        panel.warningValue:SetText(legacySeconds and string.format(L("%d s (legacy)"), legacySeconds)
-            or (tostring(value) .. "%"))
-    end
     panel.soundEnabled:SetChecked(rule[eventKey .. "SoundEnabled"])
     local mediaName = rule[eventKey .. "SoundMediaName"]
-    ns.refreshNotificationSoundChoices(mediaName)
     local soundKitID = tonumber(rule[eventKey .. "SoundKitID"]) or DEFAULT_NOTIFICATION_SOUND_KIT
     local soundValue = mediaName and NOTIFICATION_MEDIA_PREFIX .. mediaName or soundKitID
-    local soundChoice = notificationSoundChoiceForValue(soundValue)
     panel.soundChoice.screenValue = soundValue
-    UIDropDownMenu_SetSelectedValue(panel.soundChoice, soundValue)
-    UIDropDownMenu_SetText(panel.soundChoice, soundChoice and notificationSoundChoiceText(soundChoice)
-        or tostring(mediaName or soundKitID) .. (mediaName and " (missing)" or ""))
+    UIDropDownMenu_SetText(panel.soundChoice, SoundPicker.label(soundValue))
     local channel = NOTIFICATION_SOUND_CHANNEL_SET[rule[eventKey .. "SoundChannel"]]
         and rule[eventKey .. "SoundChannel"] or "Master"
     panel.soundChannel.screenValue = channel
@@ -8229,10 +8153,12 @@ function saveDetails()
         end
         if auraEditor.stackThresholdCheck and auraEditor.stackThresholdBox then
             local checked = auraEditor.stackThresholdCheck:GetChecked()
-            auraRule.stackThresholdEnabled = checked == true or checked == 1
-            auraRule.stackThreshold = math.max(1, math.min(999,
-                math.floor((tonumber(auraEditor.stackThresholdBox:GetText()) or tonumber(auraRule.stackThreshold) or 3) + 0.5)))
+            auraRule.stackThresholdEnabled = ns.isChecked(checked)
+            auraRule.stackThreshold = tonumber(auraEditor.stackThresholdBox:GetText())
+                or tonumber(auraRule.stackThreshold) or 3
+            auraRule.stackThreshold = ns._Aura.stackThreshold(auraRule)
             auraEditor.stackThresholdBox:SetText(tostring(auraRule.stackThreshold))
+            if ns.SealEcho and ns.SealEcho.IsPreset(auraRule) then ns.SealEcho.RefreshBubbles() end
         end
         local nodePanel = ns.notificationPanels.beforeExpire
         if nodePanel.loadedKey and not ns.Markers.IsEndpoint(nodePanel.loadedKey) and ns.findMarker(auraRule, nodePanel.loadedKey) then
@@ -8360,8 +8286,6 @@ function updateDetails()
         auraEditor.oneEffectLabel:Show()
         auraEditor.oneEffectCheck:SetChecked(auraRule.oneEffect == true)
         auraEditor.oneEffectCheck:SetEnabled(not auraRule.builtin)
-        auraEditor.allRanksCheck:Hide()
-        auraEditor.allRanksLabel:Hide()
         auraEditor.iconButton:Hide()
         itemSourceText:Hide()
         triggerLabel:SetText(L("TRIGGERS"))
@@ -8382,8 +8306,7 @@ function updateDetails()
         loadNotificationPanel(ns.notificationPanels.expire, auraRule, "expire")
         loadNotificationPanel(ns.notificationPanels.stacksReached, auraRule, "stacksReached")
         auraEditor.stackThresholdCheck:SetChecked(auraRule.stackThresholdEnabled == true)
-        auraEditor.stackThresholdBox:SetText(tostring(math.max(1, math.min(999,
-            math.floor((tonumber(auraRule.stackThreshold) or 3) + 0.5)))))
+        auraEditor.stackThresholdBox:SetText(tostring(ns._Aura.stackThreshold(auraRule)))
         local nodeKey = ns.SelectedMarkerKey(auraRule)
         local nodePanel = ns.notificationPanels.beforeExpire
         nodePanel.loadedKey = nil
@@ -8409,8 +8332,6 @@ function updateDetails()
         auraEditor.heading:SetText(L(itemRule and "ITEM RULE" or "SPELL COOLDOWN"))
         auraEditor.oneEffectCheck:Hide()
         auraEditor.oneEffectLabel:Hide()
-        auraEditor.allRanksCheck:Hide()
-        auraEditor.allRanksLabel:Hide()
         auraEditor.iconButton:SetShown(itemRule ~= nil)
         -- Items list their members here. Cooldown rules show the selected spell.
         triggerLabel:SetShown(itemRule ~= nil)
@@ -8841,12 +8762,6 @@ auraEditor.oneEffectCheck:SetSize(24, 24)
 auraEditor.oneEffectCheck:SetPoint("TOPLEFT", auraEditor.rulePanel, "TOPLEFT", 90, -87)
 auraEditor.oneEffectLabel = createLabel(auraEditor.rulePanel, "Treat triggers as one effect", "WoWraVoxFontNormalSmall")
 auraEditor.oneEffectLabel:SetPoint("LEFT", auraEditor.oneEffectCheck, "RIGHT", 4, 0)
--- Spell ranks: every rank of a configured spell counts as that spell (SpellRanks.lua).
-auraEditor.allRanksCheck = CreateFrame("CheckButton", nil, auraEditor.rulePanel, "UICheckButtonTemplate")
-auraEditor.allRanksCheck:SetSize(24, 24)
-auraEditor.allRanksCheck:SetPoint("LEFT", auraEditor.oneEffectLabel, "RIGHT", 18, 0)
-auraEditor.allRanksLabel = createLabel(auraEditor.rulePanel, "Track all ranks", "WoWraVoxFontNormalSmall")
-auraEditor.allRanksLabel:SetPoint("LEFT", auraEditor.allRanksCheck, "RIGHT", 4, 0)
 
     auraEditor.specFilter = CreateFrame("Frame", nil, auraEditor.rulePanel, "UIDropDownMenuTemplate")
     ns.Layout.setDropdownWidth(auraEditor.specFilter, 138)
@@ -9104,43 +9019,7 @@ triggerAddButton:SetScript("OnClick", function()
 end)
 ns.Skin.Register(triggerAddButton, "button")
 triggerStatus = createLabel(triggerPanel, "", "WoWraVoxFontNormalSmall")
-auraEditor.batchSealsButton = CreateFrame("Button", nil, triggerPanel, "UIPanelButtonTemplate")
-auraEditor.batchSealsButton:SetSize(104, 22)
-auraEditor.batchSealsButton:SetText(L("Add all Seals"))
-local _, playerClass = UnitClass("player")
-auraEditor.isPaladin = playerClass == "PALADIN"
-auraEditor.batchSealsButton:SetShown(false)
-auraEditor.batchSealsButton:SetScript("OnClick", function()
-    local rule = selectedAura()
-    if not rule or rule.builtin == true then return end
-    local locale = GetLocale and GetLocale() or ""
-    local filter = locale ~= "enUS" and locale ~= "deDE" and trim(triggerInputBox:GetText()) or nil
-    local added, status, familyRuleID = ns.syncAuraTrackerSeals(filter, true)
-    if familyRuleID then
-        for _, candidate in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
-            if tostring(candidate.id) == tostring(familyRuleID) then
-                selectRule(candidate, "auras")
-                break
-            end
-        end
-    end
-    local message = status == "partially-mapped" and "Seal family added; some mappings await Blizzard CDM evidence."
-        or status == "ready" and added == 0 and "All matching Seals are already added."
-        or status == "ready" and string.format(L("Added %d seal candidates."), added)
-        or status == "unmapped-until-cdm" and "Seal candidates saved; aura mapping waits for Blizzard CDM evidence."
-        or status == "manual-filter-required" and "Enter a localized name filter first."
-        or status == "paladin-only" and "All Seals is available only to Paladins."
-        or status == "combat-or-unavailable" and "Add all Seals after combat."
-        or status == "no-candidates" and "No matching learned Seals found."
-        or string.format(L("Added %d seal candidates."), added)
-    triggerStatus:SetText(L(message))
-    triggerStatus:SetTextColor(status == "ready" and 0.72 or 1,
-        status == "ready" and 0.78 or 0.72, status == "ready" and 0.86 or 0.3)
-end)
-ns.Skin.Register(auraEditor.batchSealsButton, "button")
-addHelpTooltip(auraEditor.batchSealsButton, L("Add all Seals"),
-    L("Collect all learned Seals into one group. Aura IDs require Blizzard CDM evidence."))
-triggerScroll = CreateFrame("ScrollFrame", nil, triggerPanel, "UIPanelScrollFrameTemplate")
+triggerScroll =CreateFrame("ScrollFrame", nil, triggerPanel, "UIPanelScrollFrameTemplate")
 triggerScroll.backdrop = triggerPanel
 triggerChild = CreateFrame("Frame", nil, triggerScroll)
 triggerChild:SetSize(1, 1)
@@ -9181,7 +9060,156 @@ local function createScreenChoiceDropdown(parent, width, choices, valueOf, textO
     return dropdown
 end
 
-local function buildScreenRow(parent, labelText, y, eventKey)
+function SoundPicker.preview(panel)
+    if SoundPicker.handle and StopSound then pcall(StopSound, SoundPicker.handle) end
+    SoundPicker.handle = nil
+    local value = panel.soundChoice.screenValue
+    local channel = panel.soundChannel.screenValue or "Master"
+    local play = PlaySound
+    if type(value) == "string" then
+        play = PlaySoundFile
+        value = fetchSharedMediaSound(value:sub(#NOTIFICATION_MEDIA_PREFIX + 1))
+    end
+    if value and play then
+        local ok, played, handle = pcall(play, value, channel, true)
+        if ok and played then
+            SoundPicker.handle = handle
+            setStatus("Sound test sent to WoW. Check audio in game.")
+            return
+        end
+    end
+    setStatus("Sound test could not be sent to WoW.", true)
+end
+
+-- One reusable list for all panels. Only visible rows own frames or click handlers.
+function SoundPicker.build()
+    local popup = CreateFrame("Frame", nil, UIParent)
+    popup:Hide()
+    popup:SetFrameStrata("FULLSCREEN_DIALOG")
+    popup:SetClampedToScreen(true)
+    popup:EnableMouse(true)
+    popup:EnableMouseWheel(true)
+    local count, height = 14, 22
+    popup:SetSize(390, count * height + 42)
+    local bg = popup:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0.045, 0.035, 0.025, 0.99)
+    local slider = CreateFrame("Slider", nil, popup)
+    slider:SetOrientation("VERTICAL")
+    slider:SetPoint("TOPRIGHT", -5, -34)
+    slider:SetPoint("BOTTOMRIGHT", -5, 8)
+    slider:SetWidth(14)
+    slider:SetValueStep(1)
+    slider:SetObeyStepOnDrag(true)
+    slider:SetThumbTexture("Interface\\Buttons\\UI-ScrollBar-Knob")
+    slider:GetThumbTexture():SetSize(20, 32)
+    local switch = CreateFrame("Button", nil, popup)
+    switch:SetPoint("TOPLEFT", 8, -4)
+    switch:SetSize(370, 26)
+    switch:SetNormalFontObject(GameFontNormal)
+    switch:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+    local rows = {}
+    local function draw()
+        local offset = math.floor(slider:GetValue() + 0.5)
+        for i, row in ipairs(rows) do
+            local item = popup.list[offset + i]
+            row:SetShown(item ~= nil)
+            if item then
+                row.value = item.value
+                row:SetEnabled(item.value ~= nil)
+                row.text:SetText(item.text)
+                row.text:SetFontObject(item.value and GameFontHighlight or GameFontNormal)
+                row.check:SetShown(item.value ~= nil and popup.owner.screenValue == item.value)
+            end
+        end
+    end
+    local function choose(row)
+        local panel = popup.panel
+        local rule = selectedRule()
+        local key = panel.loadedKey or panel.eventKey
+        if not rule or not key or not row.value then return end
+        popup.owner.screenValue = row.value
+        UIDropDownMenu_SetText(popup.owner, SoundPicker.label(row.value))
+        SoundPicker.save(rule, key, row.value)
+        SoundPicker.preview(panel)
+        draw()
+    end
+    for i = 1, count do
+        local row = CreateFrame("Button", nil, popup)
+        rows[i] = row
+        row:SetSize(360, height)
+        row:SetPoint("TOPLEFT", 6, -34 - (i - 1) * height)
+        row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+        row.check = row:CreateTexture(nil, "ARTWORK")
+        row.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+        row.check:SetSize(20, 20)
+        row.check:SetPoint("LEFT")
+        row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        row.text:SetPoint("LEFT", 23, 0)
+        row.text:SetPoint("RIGHT", -2, 0)
+        row.text:SetJustifyH("LEFT")
+        row.text:SetWordWrap(false)
+        row:SetScript("OnClick", choose)
+    end
+    slider:SetScript("OnValueChanged", draw)
+    popup:SetScript("OnMouseWheel", function(_, delta) slider:SetValue(slider:GetValue() - delta * 3) end)
+    function popup:showList(extra)
+        self.extra = extra
+        self.list = extra and SoundPicker.catalog().extra or self.standard
+        switch:SetShown(#SoundPicker.catalog().extra > 0)
+        switch:SetText(extra and ("< " .. L("Sound")) or (L("More Blizzard sounds") .. " >"))
+        local max = math.max(0, #self.list - count)
+        slider:SetMinMaxValues(0, max)
+        slider:SetShown(max > 0)
+        local offset = 0
+        for i, item in ipairs(self.list) do
+            if item.value and item.value == self.owner.screenValue then offset = math.max(0, i - 5) break end
+        end
+        slider:SetValue(math.min(offset, max))
+        draw()
+    end
+    switch:SetScript("OnClick", function() popup:showList(not popup.extra) end)
+    popup:SetScript("OnShow", function(self) self:RegisterEvent("GLOBAL_MOUSE_DOWN") end)
+    popup:SetScript("OnHide", function(self) self:UnregisterEvent("GLOBAL_MOUSE_DOWN") end)
+    popup:SetScript("OnEvent", function(self)
+        if not self:IsMouseOver() and not self.owner.hit:IsMouseOver() then self:Hide() end
+    end)
+    return popup
+end
+
+function SoundPicker.create(panel)
+    local dropdown = CreateFrame("Frame", nil, panel.frame, "UIDropDownMenuTemplate")
+    ns.Layout.setDropdownWidth(dropdown, 140)
+    ns.Skin.Register(dropdown, "dropdown")
+    local hit = CreateFrame("Button", nil, dropdown)
+    dropdown.hit = hit
+    hit:SetFrameLevel(dropdown:GetFrameLevel() + 5)
+    hit:SetPoint("TOPLEFT", ns.Layout.DD_INSET_L, 0)
+    hit:SetPoint("BOTTOMRIGHT", -ns.Layout.DD_INSET_R, 0)
+    hit:SetScript("OnClick", function()
+        local popup = SoundPicker.popup or SoundPicker.build()
+        SoundPicker.popup = popup
+        if popup:IsShown() and popup.owner == dropdown then popup:Hide() return end
+        CloseDropDownMenus()
+        popup.owner, popup.panel = dropdown, panel
+        popup.standard = SoundPicker.choices()
+        popup:ClearAllPoints()
+        if hit:GetBottom() < popup:GetHeight() then
+            popup:SetPoint("BOTTOMLEFT", hit, "TOPLEFT")
+        else
+            popup:SetPoint("TOPLEFT", hit, "BOTTOMLEFT")
+        end
+        popup:showList(SoundPicker.catalog().isExtra[dropdown.screenValue] == true)
+        popup:Show()
+    end)
+    dropdown:HookScript("OnHide", function()
+        local popup = SoundPicker.popup
+        if popup and popup.owner == dropdown then popup:Hide() end
+    end)
+    return dropdown
+end
+
+local function buildScreenRow(parent, eventKey)
     local row = {}
     row.eventKey = eventKey
     row.enabled = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
@@ -9357,7 +9385,7 @@ if ns.SpellRanks then
     ns.SpellRanks.OnScanned(function()
         rebuildAuraWatches()
         syncAllAuras(true)
-        if updateDetails and selectedCategory == "auras" then pcall(updateDetails) end
+        if updateDetails and selectedCategory == "auras" then ns.safeCall(updateDetails) end
     end)
 end
 
@@ -9372,19 +9400,6 @@ local function buildAuraNotificationPanel(eventKey, title)
     stylePanel(panel.frame, 0.09, 0.095, 0.105)
     panel.heading = makeSectionLabel(panel.frame, title, 12, -8)
     ns.Layout.buildPanelHeader(panel, title)
-    if false and eventKey == "beforeExpire" then -- positions are edited on the timeline now
-        panel.warningLabel = createLabel(panel.frame, L("Warn at remaining duration"), "WoWraVoxFontNormalSmall")
-        panel.warningValue = createLabel(panel.frame, "5%", "WoWraVoxFontHighlightSmall")
-        panel.warningPercent = makeVolumeSlider(panel.frame, "TOPLEFT", panel.frame, ns.Layout.FIELD_X, -108,
-            function(value)
-                panel.warningPercentEdited = true
-                panel.warningValue:SetText(tostring(value) .. "%")
-                saveDetails()
-            end, 0, 100, 1, 180)
-        addHelpTooltip(panel.warningPercent, L("Early warning"),
-            L("0% warns just before expiry; 100% warns at application. Enable TTS, Sound, or on-screen text below. Percentage warnings need readable duration and expiration."))
-    end
-
     panel.ttsEnabled = CreateFrame("CheckButton", nil, panel.frame, "UICheckButtonTemplate")
     panel.ttsLabel = createLabel(panel.frame, "TTS", "WoWraVoxFontNormal")
     panel.ttsMessage = createEditBox(panel.frame, 300, 24)
@@ -9394,13 +9409,7 @@ local function buildAuraNotificationPanel(eventKey, title)
 
     panel.soundEnabled = CreateFrame("CheckButton", nil, panel.frame, "UICheckButtonTemplate")
     panel.soundLabel = createLabel(panel.frame, "Sound", "WoWraVoxFontNormal")
-    panel.soundChoice = createScreenChoiceDropdown(panel.frame, 140, NOTIFICATION_SOUND_CHOICES,
-        function(choice) return choice.kind == "media" and choice.value or choice.soundKitID end,
-        notificationSoundChoiceText,
-        function(value)
-            panel.soundChoice.screenValue = value
-            saveDetails()
-        end)
+    panel.soundChoice = SoundPicker.create(panel)
     panel.soundChannel = createScreenChoiceDropdown(panel.frame, 108, NOTIFICATION_SOUND_CHANNELS,
         function(choice) return choice.value end,
         function(choice) return L(choice.key) end,
@@ -9410,23 +9419,11 @@ local function buildAuraNotificationPanel(eventKey, title)
         end)
     panel.soundTest = CreateFrame("Button", nil, panel.frame, "UIPanelButtonTemplate")
     panel.soundTest:SetSize(56, 24)
-    panel.soundTest:SetText(L("Test"))
-    panel.soundTest:SetScript("OnClick", function()
-        saveDetails()
-        local rule = selectedRule()
-        if rule and ns.playNotificationSound(rule, panel.eventKey) then
-            setStatus("Sound test sent to WoW. Check audio in game.")
-        else
-            setStatus("Sound test could not be sent to WoW.", true)
-        end
-    end)
+    panel.soundTest:SetText(L("Preview"))
+    panel.soundTest:SetScript("OnClick", function() SoundPicker.preview(panel) end)
     ns.Skin.Register(panel.ttsTest, "button")
     ns.Skin.Register(panel.soundTest, "button")
     if eventKey == "apply" or eventKey == "expire" then
-        panel.combatHint = createLabel(panel.frame, "Combat: hidden effects may use the configured category instead of your text.", "WoWraVoxFontHighlightSmall")
-        panel.combatHint:SetJustifyH("LEFT")
-        panel.combatHint:SetTextColor(0.72, 0.72, 0.72)
-        panel.combatHint:SetWordWrap(true)
         panel.categoryLabel = createLabel(panel.frame,
             eventKey == "apply" and L("Application category") or L("Expiration category"), "WoWraVoxFontNormalSmall")
         panel.categoryChoice = createScreenChoiceDropdown(panel.frame, 142, NOTIFICATION_CUE_CHOICES,
@@ -9452,27 +9449,20 @@ local function buildAuraNotificationPanel(eventKey, title)
             { text = "Type {spell} to say the name of the aura that triggered.", font = { "Fonts\\ARIALN.TTF", 13, "" } },
         })
     end
-    panel.screen = buildScreenRow(panel.frame, "On-screen text", -89, eventKey)
+    panel.screen = buildScreenRow(panel.frame, eventKey)
     ns.screenControls[eventKey] = panel.screen
     ns.notificationPanels[eventKey] = panel
     return panel
 end
 
 do
--- Timeline of an aura rule (Markers.lua): one line 0..100 % with a clickable diamond per node.
--- Click a node to edit its output below; click the line to add a node; drag inner nodes; set node timing as a
--- percentage, seconds after the start or seconds before the end.
+-- Timeline of an aura rule (Markers.lua): one line 0..100 % with a draggable diamond per node.
+-- Click a node to edit its output below; drag it to move it; set timing in seconds from either end.
 local timeline = {}
 ns.timeline = timeline
 
 -- The rule the timeline edits: an aura group, or an item / spell cooldown rule.
-function ns.timelineRule() return selectedAura() or selectedItem() or selectedSkill() end
-
-local ANCHOR_CHOICES = {
-    { value = "percent", label = "Percent of the duration", unit = "%" },
-    { value = "start", label = "Seconds after start", unit = "s after start" },
-    { value = "end", label = "Seconds before end", unit = "s before end" },
-}
+function ns.timelineRule() return selectedRule() end
 
 function ns.SelectedMarkerKey(rule)
     rule = rule or ns.timelineRule()
@@ -9481,7 +9471,7 @@ function ns.SelectedMarkerKey(rule)
             if marker.key == selectedMarkerKey then return selectedMarkerKey end
         end
     end
-    selectedMarkerKey = (rule and ns.Markers.IsEndpoint("ready") and not rule.spellIDs) and "ready" or "apply"
+    selectedMarkerKey = (rule and not rule.spellIDs) and "ready" or "apply"
     return selectedMarkerKey
 end
 
@@ -9491,6 +9481,7 @@ function ns.SelectMarker(key, spellID)
     saveDetails()
     selectedMarkerKey = key
     timeline.spellID = spellID
+    timeline.inputRule, timeline.inputKey, timeline.inputSpellID, timeline.inputAnchor = nil, nil, nil, nil
     updateDetails()
 end
 
@@ -9512,7 +9503,6 @@ local function timelineDuration(rule)
     if best then return best, bestEstimated end
     return nil, true
 end
-ns.timelineDuration = timelineDuration
 
 function ns.spellDisplayName(spellID)
     local info = getSpellInfo(spellID)
@@ -9535,10 +9525,54 @@ local function markerNumber(rule, key)
         end
     end
 end
-ns.markerNumber = markerNumber
 
 local function timingText(marker)
     return ns.Markers.TimingText(marker, formatNumber)
+end
+
+local function positionText(marker, duration, showTotal)
+    if marker.anchor and marker.anchor ~= "percent" then
+        if not (duration and duration > 0) or (marker.offset and (marker.offset <= 0 or marker.offset >= duration)) then
+            return timingText(marker)
+        end
+    end
+    local at = ns.Markers.Percent(marker, duration)
+    local seconds = ns.Markers.Seconds(marker, duration)
+    local text = formatNumber(at) .. "%"
+    if seconds and duration and duration > 0 then
+        text = text .. "  ·  " .. formatNumber(seconds)
+        if showTotal then text = text .. " / " .. formatNumber(duration) end
+        text = text .. " s"
+    end
+    return text
+end
+
+-- Preview follows the dragged point without changing the saved timing.
+function timeline.showMode(anchor, chosen)
+    timeline.modeStart:SetText((chosen and anchor == "start" and "|cffffd100" or "|cffffffff") .. L("After start") .. "|r")
+    timeline.modeEnd:SetText((chosen and anchor == "end" and "|cffffd100" or "|cffffffff") .. L("Before end") .. "|r")
+    if chosen and anchor == "start" then timeline.modeStart:LockHighlight() else timeline.modeStart:UnlockHighlight() end
+    if chosen and anchor == "end" then timeline.modeEnd:LockHighlight() else timeline.modeEnd:UnlockHighlight() end
+    timeline.valueUnit:SetText(not chosen and L("s after start") or "s")
+end
+
+function timeline.previewPosition(at, duration)
+    if not at then
+        ns.refreshTimeline(ns.timelineRule())
+        return
+    end
+    if timeline.inputAnchor ~= "start" or timeline.modeChosen then
+        timeline.inputAnchor, timeline.modeChosen = "start", false
+        timeline.showMode("start", false)
+    end
+    timeline.validationText, timeline.valueEdited = nil, false
+    timeline.positionLabel:SetTextColor(1, 1, 1)
+    timeline.positionLabel:SetText(positionText({ anchor = "percent", at = at }, duration, true) .. "  ·  " .. L("relative"))
+    if duration and duration > 0 then
+        timeline.valueBox:SetText(formatNumber(duration * at / 100))
+    else
+        timeline.valueBox:SetText("")
+    end
 end
 
 local function markerTitle(marker, rule)
@@ -9549,7 +9583,11 @@ local function markerTitle(marker, rule)
     if marker.key == "ready" then return L("Ready") end
     if marker.key == "used" then return L("Start") end
     local number = markerNumber(rule or ns.timelineRule(), marker.key)
-    return L("Node") .. " " .. tostring(number or "?") .. "  ·  " .. timingText(marker)
+    local title = L("Node") .. " " .. tostring(number or "?")
+    if rule == ns.timelineRule() and marker.key == selectedMarkerKey and timeline.spellID then
+        title = title .. "  ·  " .. ns.spellDisplayName(timeline.spellID)
+    end
+    return title
 end
 ns.markerTitle = markerTitle
 
@@ -9568,14 +9606,55 @@ local function applyTiming(anchor)
     local value = tonumber((timeline.valueBox:GetText():gsub(",", ".")))
     local spellID = timeline.spellID
     local selectedNode = spellID and ns.Markers.Effective(rule, spellID, key) or findMarker(rule, key)
+    local duration
+    if spellID then duration = ns.spellDuration(rule, spellID) else duration = timelineDuration(rule) end
     local current = selectedNode and selectedNode.anchor or "percent"
-    -- Switching the anchor keeps the spot on the line: the value is recomputed, not reused.
-    if anchor and anchor ~= current then value = nil end
+    local target = anchor or timeline.inputAnchor or (current == "end" and "end" or "start")
+    if target ~= "start" and target ~= "end" then target = "start" end
+    timeline.inputAnchor = target
+    if anchor then timeline.modeChosen = true end
+    timeline.showMode(target, timeline.modeChosen)
+    timeline.valueEdited = false
+    timeline.validationText = nil
+    -- A deliberate mode selection converts the current position, including percent nodes.
+    if anchor then
+        value = nil
+        if selectedNode and duration and duration > 0 then
+            local seconds = ns.Markers.Seconds(selectedNode, duration)
+            if seconds then value = target == "start" and seconds or duration - seconds end
+        elseif current == target and selectedNode then
+            value = selectedNode.offset
+        end
+        timeline.valueBox:SetText(value and formatNumber(value) or "")
+    end
+    -- Unknown duration cannot convert the point between anchors. Wait for the user to enter seconds.
+    if not value then
+        if not anchor then
+            timeline.validationText = L("Enter seconds greater than zero.")
+            timeline.positionLabel:SetText(timeline.validationText)
+            timeline.positionLabel:SetTextColor(1, 0.4, 0.3)
+            return
+        end
+        updateDetails()
+        return
+    end
+    if value <= 0 or value >= math.huge then
+        timeline.validationText = L("Enter seconds greater than zero.")
+        timeline.positionLabel:SetText(timeline.validationText)
+        timeline.positionLabel:SetTextColor(1, 0.4, 0.3)
+        return
+    end
+    if duration and duration > 0 and value >= duration then
+        timeline.validationText = L("Seconds must be less than the reference duration.")
+        timeline.positionLabel:SetText(timeline.validationText)
+        timeline.positionLabel:SetTextColor(1, 0.4, 0.3)
+        return
+    end
     if spellID then
         -- One spell of a group: only this spell's override changes; the group node stays.
-        ns.Markers.SetOverrideTiming(rule, spellID, key, anchor or current, value, (ns.spellDuration(rule, spellID)))
+        ns.Markers.SetOverrideTiming(rule, spellID, key, target, value, duration)
     else
-        ns.Markers.SetTiming(rule, key, anchor or current, value, timelineDuration(rule))
+        ns.Markers.SetTiming(rule, key, target, value, duration)
     end
     updateDetails()
 end
@@ -9583,44 +9662,15 @@ end
 local function applyDurationOverride()
     local rule = ns.timelineRule()
     if not rule or editorLoading then return end
-    local value = tonumber((timeline.durationBox:GetText():gsub(",", ".")))
-    rule.durationOverride = value and value > 0 and value or nil
-    updateDetails()
-end
-
-function ns.timeline.beginEdit(handle)
-    local rule = ns.timelineRule()
-    local marker = rule and findMarker(rule, handle.key)
-    if not marker or ns.Markers.IsEndpoint(marker.key) then return end
-    ns.SelectMarker(marker.key)
-    local box = timeline.nodeEdit
-    if not box then
-        box = createEditBox(timeline.frame, 84, 24)
-        box:SetMaxLetters(10)
-        box:SetJustifyH("CENTER")
-        box:SetScript("OnEscapePressed", function(self) self:ClearFocus() self:Hide() end)
-        box:SetScript("OnEditFocusLost", function(self) self:Hide() end)
-        box:SetScript("OnEnterPressed", function(self)
-            local current = ns.timelineRule()
-            local node = current and findMarker(current, self.key)
-            local value = tonumber((self:GetText():gsub(",", ".")))
-            self:Hide()
-            if node and value then
-                ns.Markers.SetTiming(current, node.key, node.anchor or "percent", value, timelineDuration(current))
-                updateDetails()
-            end
-        end)
-        timeline.nodeEdit = box
+    local raw = trim(timeline.durationBox:GetText())
+    local value = tonumber((raw:gsub(",", ".")))
+    if raw ~= "" and (not value or value <= 0 or value >= math.huge) then
+        timeline.durationHint:SetText(L("Enter a positive duration or leave it empty."))
+        timeline.durationHint:SetTextColor(1, 0.4, 0.3)
+        return
     end
-    local anchor = marker.anchor or "percent"
-    box.key = marker.key
-    box:ClearAllPoints()
-    box:SetPoint("CENTER", handle.label, "CENTER", 0, 0)
-    box:SetFrameLevel(timeline.frame:GetFrameLevel() + 30)
-    box:SetText(formatNumber(anchor == "percent" and marker.at or marker.offset))
-    box:Show()
-    box:SetFocus()
-    box:HighlightText()
+    rule.durationOverride = value
+    updateDetails()
 end
 
 local function addNodeAt(rule, at)
@@ -9629,7 +9679,8 @@ local function addNodeAt(rule, at)
     rule[key .. "Enabled"] = true
     rule[key .. "Message"] = ""
     ns.normalizeNotificationSettings(rule, selectedCategory)
-    selectedMarkerKey = key
+    selectedMarkerKey, timeline.spellID = key, nil
+    timeline.inputRule, timeline.inputKey, timeline.inputSpellID, timeline.inputAnchor = nil, nil, nil, nil
     updateDetails()
 end
 
@@ -9643,17 +9694,9 @@ local function buildTimelinePanel()
     local track = CreateFrame("Frame", nil, frame)
     track:SetHeight(34)
     timeline.track = track
-    -- Clicking the line itself adds a node at that spot.
+    -- The line is display only; inner nodes can be dragged along it.
     track:EnableMouse(true)
-    track:SetScript("OnMouseUp", function(self, button)
-        if button ~= "LeftButton" then return end
-        local rule = ns.timelineRule()
-        local left, width = self:GetLeft(), self:GetWidth()
-        if not (rule and left and width and width > 0) then return end
-        local x = GetCursorPosition() / self:GetEffectiveScale()
-        addNodeAt(rule, ns.Markers.ClampInner(math.floor((x - left) / width * 1000 + 0.5) / 10))
-    end)
-    addHelpTooltip(track, "Timeline", "Click the line to add a node there. Drag a node to move it. Click a selected node again to remove it. Colours: grey = says nothing, blue = spoken text, green = sound, orange = on-screen text, purple = two of them, gold = all three.")
+    addHelpTooltip(track, "Timeline", "Drag to set a percentage. Enter seconds for a fixed time.")
     StaticPopupDialogs["WOWRAVOX_REMOVE_NODE"] = StaticPopupDialogs["WOWRAVOX_REMOVE_NODE"] or {
         text = L("Remove %s?"),
         button1 = YES or "Yes",
@@ -9704,7 +9747,7 @@ local function buildTimelinePanel()
         timeline.showSpells = not timeline.showSpells
         updateDetails()
     end)
-    addHelpTooltip(timeline.toggle, "Spells", "Shows one track per spell. The group line moves a node for every spell; dragging on a spell's track moves it for that spell only (marked blue). Seconds always belong to that spell's own duration.")
+    addHelpTooltip(timeline.toggle, "Spells", "Shows one track per spell. The group line sets a node for every spell; selecting a node on a spell's track and typing a value sets it for that spell only (marked blue). Seconds always belong to that spell's own duration.")
     timeline.toggle:Hide()
     timeline.relinkButton = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
     timeline.relinkButton:SetSize(120, 24)
@@ -9731,24 +9774,194 @@ local function buildTimelinePanel()
     timeline.spellRows = {}
 
     timeline.timingLabel = createLabel(frame, "Timing", "WoWraVoxFontNormal")
-    timeline.anchorChoice = createScreenChoiceDropdown(frame, 190, ANCHOR_CHOICES,
-        function(choice) return choice.value end,
-        function(choice) return L(choice.label) end,
-        function(value) applyTiming(value) end)
+    timeline.modeStart = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    timeline.modeEnd = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    timeline.modeStart:SetSize(112, 24)
+    timeline.modeEnd:SetSize(112, 24)
+    timeline.modeStart:SetScript("OnClick", function() applyTiming("start") end)
+    timeline.modeEnd:SetScript("OnClick", function() applyTiming("end") end)
+    ns.Skin.Register(timeline.modeStart, "button")
+    ns.Skin.Register(timeline.modeEnd, "button")
     timeline.valueBox = createEditBox(frame, 70, 28)
-    timeline.valueUnit = createLabel(frame, "%", "WoWraVoxFontHighlight")
-    timeline.durationLabel = createLabel(frame, "Duration", "WoWraVoxFontNormal")
+    timeline.valueUnit = createLabel(frame, "s", "WoWraVoxFontHighlight")
+    timeline.positionLabel = createLabel(frame, "", "WoWraVoxFontHighlight")
+    timeline.durationToggle = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    timeline.durationToggle:SetSize(145, 24)
+    timeline.durationToggle:SetScript("OnClick", function()
+        timeline.showDuration = not timeline.showDuration
+        updateDetails()
+    end)
+    ns.Skin.Register(timeline.durationToggle, "button")
+    timeline.durationLabel = createLabel(frame, "Manual duration", "WoWraVoxFontNormal")
     timeline.durationBox = createEditBox(frame, 70, 28)
     timeline.durationHint = createLabel(frame, "", "WoWraVoxFontHighlight")
     timeline.durationHint:SetTextColor(0.72, 0.72, 0.72)
     for _, box in ipairs({ timeline.valueBox, timeline.durationBox }) do box:SetMaxLetters(10) end
-    timeline.valueBox:HookScript("OnEditFocusLost", function() applyTiming(nil) end)
-    timeline.durationBox:HookScript("OnEditFocusLost", applyDurationOverride)
-    addHelpTooltip(timeline.addButton, "New node", "Adds a notification moment between start and end. Drag it on the line or type its position.")
+    timeline.valueBox:HookScript("OnTextChanged", function(_, userInput)
+        if userInput then timeline.valueEdited = true end
+    end)
+    timeline.valueBox:HookScript("OnEditFocusLost", function()
+        if timeline.valueEdited then applyTiming(nil) end
+    end)
+    timeline.durationBox:HookScript("OnTextChanged", function(_, userInput)
+        if userInput then timeline.durationEdited = true end
+    end)
+    timeline.durationBox:HookScript("OnEditFocusLost", function()
+        if timeline.durationEdited then
+            timeline.durationEdited = false
+            applyDurationOverride()
+        end
+    end)
+    addHelpTooltip(timeline.addButton, "New node", "Adds a notification moment between start and end (at 90 %). Drag it or set seconds after the start / before the end below.")
     addHelpTooltip(timeline.removeButton, "Remove node", "Removes the selected node. Start and end stay; switch their outputs off instead.")
-    addHelpTooltip(timeline.anchorChoice, "Timing", "Percent of the duration, seconds after the start (works without a known duration) or seconds before the end (needs a duration).")
-    addHelpTooltip(timeline.valueBox, "Timing", "Percent or seconds, depending on the timing on the left. Decimals allowed.")
+    addHelpTooltip(timeline.modeStart, "Timing", "Choose seconds after the start or before the end. The group line uses the longest known duration as a reference; each spell uses its own duration.")
+    addHelpTooltip(timeline.modeEnd, "Timing", "Choose seconds after the start or before the end. The group line uses the longest known duration as a reference; each spell uses its own duration.")
+    addHelpTooltip(timeline.valueBox, "Timing", "Seconds after the start or before the end, depending on the choice. Decimals allowed.")
     addHelpTooltip(timeline.durationBox, "Duration", "Duration in seconds. Empty uses the last readable duration of this effect. In combat a hidden duration is estimated from it; the end (100 %) always waits for the real end of the effect.")
+    addHelpTooltip(timeline.durationToggle, "Duration", "Duration in seconds. Empty uses the last readable duration of this effect. In combat a hidden duration is estimated from it; the end (100 %) always waits for the real end of the effect.")
+end
+
+function timeline.cursorPercent(track)
+    local width = track:GetWidth()
+    local scale = track:GetEffectiveScale()
+    if not width or width <= 0 or not scale or scale <= 0 then return nil end
+    local left = track:GetLeft()
+    if not left then return nil end
+    local cursorX = GetCursorPosition() / scale
+    return (cursorX - left) / width * 100
+end
+
+function timeline.handlePercent(handle, track)
+    track = track or handle:GetParent()
+    local width, left = track:GetWidth(), track:GetLeft()
+    local center = handle:GetCenter()
+    if not width or width <= 0 or not left or not center then return nil end
+    return (center - left) / width * 100
+end
+
+function timeline.rememberNodePress(handle, button)
+    if button ~= "LeftButton" then return end
+    handle.dragSuppressClick = false
+    handle.pressRule, handle.pressKey, handle.pressSpellID = ns.timelineRule(), handle.key, handle.spellID
+    local track = handle:GetParent()
+    handle.pressX = timeline.cursorPercent(track)
+    handle.pressAt = timeline.handlePercent(handle, track)
+end
+
+function timeline.nodeClickTarget(handle)
+    if handle.dragSuppressClick then
+        handle.dragSuppressClick = false
+        return ns.SelectedMarkerKey(), timeline.spellID
+    end
+    if handle.pressRule == ns.timelineRule() and handle.pressKey == handle.key and handle.pressSpellID == handle.spellID then
+        return handle.key, handle.spellID
+    end
+    return ns.SelectedMarkerKey(), timeline.spellID
+end
+
+function timeline.nodeDragValid(handle, rule, key, spellID, selected)
+    if not (rule and key and not ns.Markers.IsEndpoint(key)) then return false end
+    if ns.timelineRule() ~= rule or handle.key ~= key or handle.spellID ~= spellID or not handle:IsVisible() then return false end
+    if spellID then
+        if not (handle.row and handle.row.spellID == spellID and handle:GetParent() == handle.row.track) then return false end
+        local found = false
+        for _, id in ipairs(rule.spellIDs or {}) do
+            if id == spellID then found = true; break end
+        end
+        if not found then return false end
+        local marker, _, off = ns.Markers.Effective(rule, spellID, key)
+        if not marker or off then return false end
+    elseif handle:GetParent() ~= timeline.track or not findMarker(rule, key) then
+        return false
+    end
+    return not selected or (ns.SelectedMarkerKey(rule) == key and timeline.spellID == spellID)
+end
+
+function timeline.cancelNodeDrag(handle)
+    local active = handle.dragRule ~= nil
+    if active then
+        handle.dragSuppressClick = true
+        timeline.inputStoredAnchor = nil
+    end
+    handle:SetScript("OnUpdate", nil)
+    handle.dragRule, handle.dragKey, handle.dragSpellID = nil, nil, nil
+    handle.dragTrack, handle.dragDuration, handle.dragAt = nil, nil, nil
+    handle.dragStartAt, handle.dragGrabOffset, handle.dragPreviewed = nil, nil, nil
+end
+
+function timeline.updateNodeDrag(handle)
+    local rule, key, spellID = handle.dragRule, handle.dragKey, handle.dragSpellID
+    if not timeline.nodeDragValid(handle, rule, key, spellID, true) then
+        timeline.cancelNodeDrag(handle)
+        return
+    end
+    local track = handle.dragTrack
+    local cursor = track and timeline.cursorPercent(track)
+    if not cursor then return end
+    local at = math.max(ns.Markers.INNER_MIN, math.min(ns.Markers.INNER_MAX, cursor + handle.dragGrabOffset))
+    if math.abs(at - handle.dragAt) <= 0.001 then return end
+    handle.dragAt = at
+    handle:ClearAllPoints()
+    handle:SetPoint("CENTER", track, "LEFT", track:GetWidth() * at / 100, 0)
+    if handle.label then handle.label:SetText(formatNumber(at) .. "%") end
+    handle.dragPreviewed = true
+    if timeline.previewPosition then timeline.previewPosition(at, handle.dragDuration) end
+end
+
+function timeline.beginNodeDrag(handle)
+    local rule = ns.timelineRule()
+    local key, spellID = handle.key, handle.spellID
+    if not timeline.nodeDragValid(handle, rule, key, spellID)
+        or handle.pressRule ~= rule or handle.pressKey ~= key or handle.pressSpellID ~= spellID then return end
+    local track = handle:GetParent()
+    local pressX, pressAt = handle.pressX or timeline.cursorPercent(track), handle.pressAt or timeline.handlePercent(handle, track)
+    if not (pressX and pressAt) then return end
+    local duration
+    if spellID then duration = ns.spellDuration(rule, spellID) else duration = timelineDuration(rule) end
+    ns.SelectMarker(key, spellID)
+    if not timeline.nodeDragValid(handle, rule, key, spellID, true) then return end
+    handle.dragRule, handle.dragKey, handle.dragSpellID = rule, key, spellID
+    handle.dragTrack, handle.dragDuration = track, duration
+    handle.dragAt, handle.dragStartAt, handle.dragGrabOffset = pressAt, pressAt, pressAt - pressX
+    handle.dragPreviewed, handle.dragSuppressClick = false, true
+    handle:SetScript("OnUpdate", function(self)
+        if not IsMouseButtonDown("LeftButton") then timeline.stopNodeDrag(self); return end
+        timeline.updateNodeDrag(self)
+    end)
+end
+
+function timeline.stopNodeDrag(handle)
+    if not handle.dragRule then return end
+    local rule, key, spellID = handle.dragRule, handle.dragKey, handle.dragSpellID
+    local valid = timeline.nodeDragValid(handle, rule, key, spellID, true)
+    if valid then timeline.updateNodeDrag(handle) end
+    if not handle.dragRule then return end
+    local at, startAt, duration, previewed = handle.dragAt, handle.dragStartAt, handle.dragDuration, handle.dragPreviewed
+    local moved = at and math.abs(at - startAt) > 0.001
+    timeline.cancelNodeDrag(handle)
+    if valid and moved and at then
+        if spellID then
+            ns.Markers.SetOverrideTiming(rule, spellID, key, "percent", at, duration)
+        else
+            ns.Markers.SetTiming(rule, key, "percent", at, duration)
+        end
+        updateDetails()
+    else
+        if previewed and handle:IsVisible() and timeline.previewPosition then
+            timeline.inputStoredAnchor = nil
+            timeline.previewPosition(nil, nil)
+        end
+    end
+end
+
+function timeline.makeDraggableNode(handle)
+    handle:SetMovable(true)
+    handle:RegisterForDrag("LeftButton")
+    handle:SetScript("OnMouseDown", function(self, button) timeline.rememberNodePress(self, button) end)
+    handle:SetScript("OnDragStart", function(self) timeline.beginNodeDrag(self) end)
+    handle:SetScript("OnDragStop", function(self) timeline.stopNodeDrag(self) end)
+    handle:SetScript("OnHide", function(self) timeline.cancelNodeDrag(self) end)
+    addHelpTooltip(handle, "Timeline", "Drag to set a percentage. Enter seconds for a fixed time.")
 end
 
 local function handleFor(index)
@@ -9772,66 +9985,26 @@ local function handleFor(index)
     handle.label = handle:CreateFontString(nil, "OVERLAY", "WoWraVoxFontHighlight")
     handle.label:SetPoint("TOP", handle, "BOTTOM", 0, -2)
     handle:RegisterForClicks("LeftButtonUp")
-    -- Clicking a node's value text types a new value right there (in the node's own unit).
+    timeline.makeDraggableNode(handle)
+    -- Clicking the label selects; exact timing is edited in the row below.
     handle.labelHit = CreateFrame("Button", nil, handle)
     handle.labelHit:SetPoint("TOPLEFT", handle.label, "TOPLEFT", -4, 3)
     handle.labelHit:SetPoint("BOTTOMRIGHT", handle.label, "BOTTOMRIGHT", 4, -3)
+    handle.labelHit:SetScript("OnMouseDown", function(_, button) timeline.rememberNodePress(handle, button) end)
     handle.labelHit:SetScript("OnClick", function()
-        if not handle.key then return end
-        if ns.Markers.IsEndpoint(handle.key) then ns.SelectMarker(handle.key)
-        else ns.timeline.beginEdit(handle) end
+        if handle.dragSuppressClick then handle.dragSuppressClick = false; return end
+        if not handle.key or handle.pressRule ~= ns.timelineRule() or handle.pressKey ~= handle.key or handle.pressSpellID ~= handle.spellID then return end
+        ns.SelectMarker(handle.key, handle.spellID)
     end)
-    addHelpTooltip(handle.labelHit, "Node value", "Click an endpoint label to select it. Click an inner node value to type an exact value.")
-    -- Press: select (and arm a drag for inner nodes). Release without moving on a node that was already
-    -- selected: ask whether to remove it. Release after moving: the node takes the new position.
-    handle:SetScript("OnMouseDown", function(self)
-        self.wasSelected = self.key == ns.SelectedMarkerKey()
-        self.downX = GetCursorPosition()
-        self.dragAt, self.moved = nil, false
-        ns.SelectMarker(self.key)
-        if self.key and not ns.Markers.IsEndpoint(self.key) then self.dragging = true end
-    end)
-    handle:SetScript("OnMouseUp", function(self)
-        local dragging = self.dragging
-        self.dragging = false
-        local rule = ns.timelineRule()
-        if not rule then return end
-        if dragging and self.moved and self.dragAt then
-            ns.Markers.Move(rule, self.key, math.floor(self.dragAt * 10 + 0.5) / 10, nil, timelineDuration(rule))
-            updateDetails()
-        elseif self.wasSelected and not ns.Markers.IsEndpoint(self.key) then
-            StaticPopup_Show("WOWRAVOX_REMOVE_NODE", markerTitle(findMarker(rule, self.key) or { key = self.key, at = 0 }, rule),
-                nil, { rule = rule, key = self.key })
-        end
-    end)
-    handle:SetScript("OnUpdate", function(self)
-        if not self.dragging then return end
-        if not self.moved and math.abs(GetCursorPosition() - (self.downX or 0)) < 3 then return end
-        self.moved = true
-        local left, width = timeline.track:GetLeft(), timeline.track:GetWidth()
-        if not (left and width and width > 0) then return end
-        local x = GetCursorPosition() / timeline.track:GetEffectiveScale()
-        local at = ns.Markers.ClampInner((x - left) / width * 100)
-        self.dragAt = at
-        self:ClearAllPoints()
-        self:SetPoint("CENTER", timeline.track, "LEFT", width * at / 100, 0)
-        -- Show the value in the node's own timing while dragging.
-        local marker = findMarker(ns.timelineRule(), self.key)
-        local duration = timelineDuration(ns.timelineRule())
-        if not duration or #(ns.timelineRule().spellIDs or {}) > 1 then
-            self.label:SetText(formatNumber(at) .. " %")
-        elseif marker and marker.anchor == "start" then
-            self.label:SetText("+" .. formatNumber(duration * at / 100) .. " s  ·  " .. formatNumber(at) .. " %")
-        else
-            self.label:SetText(formatNumber(at) .. " %  ·  -" .. formatNumber(duration * (100 - at) / 100) .. " s")
-        end
-    end)
+    addHelpTooltip(handle.labelHit, "Node value", "Click to select this node. Drag its diamond to move it.")
+    -- Click selects; drag the diamond to move it or use the fields below for an exact time.
+    handle:SetScript("OnClick", function(self) ns.SelectMarker(timeline.nodeClickTarget(self)) end)
     timeline.handles[index] = handle
     return handle
 end
 
 -- One track per spell of a group rule: the group's nodes as this spell sees them (blue = own timing), seconds
--- from this spell's own duration. Dragging moves the node for this spell only.
+-- from this spell's own duration. Dragging a node moves it for this spell only.
 timeline.ROW_HEIGHT, timeline.ROW_TOP = 50, 104
 
 function timeline.spellRowFor(index)
@@ -9851,16 +10024,17 @@ function timeline.spellRowFor(index)
     line:SetPoint("LEFT", row.track, "LEFT", 0, 0)
     line:SetPoint("RIGHT", row.track, "RIGHT", 0, 0)
     row.handles = {}
-    -- Clicking the spell's line adds a node for this spell only (the other spells get it switched off).
-    row.track:EnableMouse(true)
-    row.track:SetScript("OnMouseUp", function(self, button)
-        if button ~= "LeftButton" or not row.spellID then return end
+    -- The button adds a node for this spell only (the other spells get it switched off), at 90 %.
+    row.addButton = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.addButton:SetSize(190, 22)
+    row.addButton:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, 2)
+    row.addButton:SetText("+ " .. L("New node for this spell"))
+    ns.Skin.Register(row.addButton, "button")
+    row.addButton:SetScript("OnClick", function()
         local rule = ns.timelineRule()
-        local left, width = self:GetLeft(), self:GetWidth()
-        if not (rule and left and width and width > 0) then return end
-        local x = GetCursorPosition() / self:GetEffectiveScale()
+        if not (rule and row.spellID) then return end
         saveDetails()
-        local key = ns.Markers.AddOnlyFor(rule, row.spellID, ns.Markers.ClampInner(math.floor((x - left) / width * 1000 + 0.5) / 10))
+        local key = ns.Markers.AddOnlyFor(rule, row.spellID, 90)
         rule[key .. "Enabled"] = true
         rule[key .. "Message"] = ""
         ns.normalizeNotificationSettings(rule, selectedCategory)
@@ -9868,7 +10042,7 @@ function timeline.spellRowFor(index)
         timeline.spellID = row.spellID
         updateDetails()
     end)
-    addHelpTooltip(row.track, "Spell track", "Click the line to add a node for this spell only. Drag a node to move it for this spell.")
+    addHelpTooltip(row.addButton, "Spell track", "Adds a node for this spell only. Drag it to move it, or set seconds after the start / before the end below.")
     timeline.spellRows[index] = row
     return row
 end
@@ -9888,43 +10062,10 @@ function timeline.spellHandleFor(row, index)
     handle.tex:SetRotation(math.rad(45))
     handle.label = handle:CreateFontString(nil, "OVERLAY", "WoWraVoxFontHighlight")
     handle.label:SetPoint("TOP", handle, "BOTTOM", 0, 0)
-    handle.top = handle:CreateFontString(nil, "OVERLAY", "WoWraVoxFontHighlight")
-    handle.top:SetPoint("BOTTOM", handle, "TOP", 0, 0)
-    handle.top:Hide()
     handle:RegisterForClicks("LeftButtonUp")
-    handle:SetScript("OnMouseDown", function(self)
-        self.downX, self.dragAt, self.moved = GetCursorPosition(), nil, false
-        ns.SelectMarker(self.key, self.spellID)
-        self.dragging = true
-    end)
-    handle:SetScript("OnUpdate", function(self)
-        if not self.dragging then return end
-        if not self.moved and math.abs(GetCursorPosition() - (self.downX or 0)) < 3 then return end
-        self.moved = true
-        local left, width = self.row.track:GetLeft(), self.row.track:GetWidth()
-        if not (left and width and width > 0) then return end
-        local x = GetCursorPosition() / self.row.track:GetEffectiveScale()
-        local at = ns.Markers.ClampInner((x - left) / width * 100)
-        self.dragAt = at
-        self:ClearAllPoints()
-        self:SetPoint("CENTER", self.row.track, "LEFT", width * at / 100, 0)
-        -- Both while dragging: percent above, this spell's seconds below.
-        self.top:SetText(formatNumber(at) .. " %")
-        self.top:Show()
-        local duration = ns.spellDuration(ns.timelineRule(), self.spellID)
-        self.label:SetText(duration and (formatNumber(duration * at / 100) .. " s") or "? s")
-    end)
-    handle:SetScript("OnMouseUp", function(self)
-        local dragging = self.dragging
-        self.dragging = false
-        self.top:Hide()
-        local rule = ns.timelineRule()
-        if rule and dragging and self.moved and self.dragAt then
-            ns.Markers.MoveOverride(rule, self.spellID, self.key, math.floor(self.dragAt * 10 + 0.5) / 10,
-                (ns.spellDuration(rule, self.spellID)))
-            updateDetails()
-        end
-    end)
+    timeline.makeDraggableNode(handle)
+    -- Click selects; drag moves this spell's override and the timing row sets exact seconds.
+    handle:SetScript("OnClick", function(self) ns.SelectMarker(timeline.nodeClickTarget(self)) end)
     handle.row = row
     row.handles[index] = handle
     return handle
@@ -9970,8 +10111,8 @@ function timeline.refreshSpellRows(rule)
             local effective, overridden, off = ns.Markers.Effective(rule, spellID, marker.key)
             -- A node removed for this spell stays visible as a faint copy of the group node (to link it back).
             if off then effective = marker end
-            -- A seconds-before-end node needs this spell's duration; without it the node waits (and is not drawn).
-            if effective and not (effective.anchor == "end" and not duration) then
+            -- Without a duration, keep the node selectable at its stored position.
+            if effective then
                 shownCount = shownCount + 1
                 local handle = timeline.spellHandleFor(row, shownCount)
                 local at = ns.Markers.Percent(effective, duration)
@@ -9985,8 +10126,7 @@ function timeline.refreshSpellRows(rule)
                 local size = selected and 14 or 12
                 handle.tex:SetSize(size, size)
                 handle.border:SetSize(size + 4, size + 4)
-                handle.label:SetText(off and "" or duration and (formatNumber(duration * at / 100) .. " s") or "? s")
-                handle.top:Hide()
+                handle.label:SetText("")
                 handle:SetAlpha(off and 0.4 or 1)
                 handle:SetFrameLevel(row.track:GetFrameLevel() + (selected and 4 or 2))
                 handle:Show()
@@ -10004,26 +10144,20 @@ function ns.refreshTimeline(rule)
     local duration, estimated = timelineDuration(rule)
     if rule and rule.markers then ns.Markers.Resolve(rule, duration) end
     local markers = rule and rule.markers or {}
-    local multi = rule and #(rule.spellIDs or {}) > 1
     local selected = ns.SelectedMarkerKey(rule)
     local width = math.max(1, timeline.track:GetWidth())
+    local spellsExtra = timeline.refreshSpellRows(rule)
     for index, marker in ipairs(markers) do
         local endpoint = ns.Markers.IsEndpoint(marker.key)
         local number = not endpoint and markerNumber(rule, marker.key) or nil
-        local isSelected = marker.key == selected
+        local isSelected = marker.key == selected and timeline.spellID == nil
 
         local handle = handleFor(index)
-        handle.key = marker.key
+        handle.key, handle.spellID = marker.key, nil
         handle:ClearAllPoints()
         handle:SetPoint("CENTER", timeline.track, "LEFT", width * marker.at / 100, 0)
         handle.number:SetText(number and tostring(number) or "")
-        local labelText = timingText(marker)
-        -- A group's seconds differ per spell, so its line shows only the node's own timing (seconds: spell tracks).
-        if marker.anchor == "percent" and duration and not multi then
-            local seconds = ns.Markers.Seconds(marker, duration)
-            if seconds then labelText = labelText .. "  ·  -" .. formatNumber(duration - seconds) .. " s" end
-        end
-        handle.label:SetText(endpoint and markerTitle(marker, rule) or labelText)
+        handle.label:SetText(endpoint and markerTitle(marker, rule) or "")
         handle.tex:SetVertexColor(ns.markerContentColor(rule, marker.key))
         -- The selected node gets a white rim (its fill shows what it says, so the fill cannot mark the selection).
         if isSelected then handle.border:SetVertexColor(1, 1, 1, 1) else handle.border:SetVertexColor(0.05, 0.04, 0.02, 1) end
@@ -10046,30 +10180,84 @@ function ns.refreshTimeline(rule)
     end
     for index = #markers + 1, #timeline.handles do timeline.handles[index]:Hide() end
 
-    local spellsExtra = timeline.refreshSpellRows(rule)
     local spellID = timeline.spellID
     local marker = spellID and ns.Markers.Effective(rule, spellID, selected) or findMarker(rule, selected)
     local nodeSelected = marker ~= nil and not ns.Markers.IsEndpoint(selected)
     local off = spellID ~= nil and ns.Markers.IsOff(rule, spellID, selected)
+    local nodePanel = ns.notificationPanels and ns.notificationPanels.beforeExpire
+    if nodeSelected and nodePanel and nodePanel.loadedKey == selected then
+        nodePanel.heading:SetText(markerTitle(marker, rule))
+    end
+    local storedAnchor = marker and marker.anchor or "percent"
+    if timeline.inputRule ~= rule or timeline.inputKey ~= selected or timeline.inputSpellID ~= spellID
+        or timeline.inputStoredAnchor ~= storedAnchor then
+        timeline.inputRule, timeline.inputKey, timeline.inputSpellID, timeline.inputAnchor = rule, selected, spellID, nil
+        timeline.inputStoredAnchor = storedAnchor
+        timeline.modeChosen = storedAnchor == "start" or storedAnchor == "end"
+        timeline.validationText, timeline.valueEdited = nil, false
+    end
     timeline.timingLabel:SetText(spellID and (ns.spellDisplayName(spellID) .. (off and ("  ·  " .. L("removed for this spell")) or "")) or L("Timing"))
     timeline.timingLabel:ClearAllPoints()
     timeline.timingLabel:SetPoint("TOPLEFT", timeline.frame, "TOPLEFT", ns.Layout.PAD, -(114 + spellsExtra))
+    timeline.positionLabel:ClearAllPoints()
+    timeline.positionLabel:SetPoint("TOPLEFT", timeline.frame, "TOPLEFT", ns.Layout.PAD, -(110 + spellsExtra))
+    timeline.positionLabel:SetPoint("TOPRIGHT", timeline.frame, "TOPRIGHT", ns.Layout.RIGHT, -(110 + spellsExtra))
+    timeline.durationToggle:ClearAllPoints()
+    timeline.durationToggle:SetPoint("TOPRIGHT", timeline.frame, "TOPRIGHT", ns.Layout.RIGHT, -(133 + spellsExtra))
+    local hintDuration, hintEstimated = duration, estimated
+    if spellID then hintDuration, hintEstimated = ns.spellDuration(rule, spellID) end
+    local warning
     if nodeSelected then
-        local anchor = marker.anchor or "percent"
-        timeline.anchorChoice.screenValue = anchor
-        UIDropDownMenu_SetSelectedValue(timeline.anchorChoice, anchor)
-        for _, choice in ipairs(ANCHOR_CHOICES) do
-            if choice.value == anchor then
-                UIDropDownMenu_SetText(timeline.anchorChoice, L(choice.label))
-                timeline.valueUnit:SetText(L(choice.unit))
+        local anchor = timeline.inputAnchor or (marker.anchor == "end" and "end" or "start")
+        timeline.inputAnchor = anchor
+        timeline.showMode(anchor, timeline.modeChosen)
+        local value
+        if marker.anchor == anchor then
+            value = marker.offset
+        elseif hintDuration and hintDuration > 0 then
+            local seconds = ns.Markers.Seconds(marker, hintDuration)
+            if seconds then value = anchor == "start" and seconds or hintDuration - seconds end
+        end
+        timeline.valueBox:SetText(value and formatNumber(value) or "")
+        local position = positionText(marker, hintDuration, true)
+        if marker.anchor == "percent" or not marker.anchor then position = position .. "  ·  " .. L("relative") end
+        if not hintDuration and timeline.modeChosen and marker.anchor ~= anchor then
+            position = L("Duration unknown; enter seconds to set timing.") .. "  ·  " .. position
+        elseif not hintDuration and marker.anchor and marker.anchor ~= "percent" then
+            position = position .. "  ·  " .. L("duration unknown")
+        end
+        if marker.anchor ~= "percent" and marker.offset then
+            if marker.offset <= 0 or (hintDuration and marker.offset == hintDuration) then
+                warning = L("At the timeline boundary; may not fire.")
+            elseif hintDuration and marker.offset > hintDuration then
+                warning = L("Unreachable at this duration.")
+            end
+            if hintDuration and marker.anchor == "start" and marker.offset == hintDuration then
+                warning = L("Unreachable at this duration.")
             end
         end
-        timeline.valueBox:SetText(formatNumber(anchor == "percent" and marker.at or marker.offset))
+        if not spellID and rule and rule.spellIDs and #rule.spellIDs > 1 then
+            position = position .. "  ·  " .. L("group reference")
+            local someUnknown = false
+            for _, id in ipairs(rule.spellIDs) do
+                local effective = ns.Markers.Effective(rule, id, selected)
+                local spellDuration = ns.spellDuration(rule, id)
+                if effective and not spellDuration then someUnknown = true end
+                if effective and effective.anchor ~= "percent" and effective.offset and spellDuration
+                    and effective.offset >= spellDuration then
+                    warning = L("Some spells cannot reach this timing.")
+                end
+            end
+            if someUnknown then position = position .. "  ·  " .. L("some durations unknown") end
+        end
+        timeline.positionLabel:SetText(timeline.validationText or (warning and (warning .. "  ·  " .. position) or position))
+        if timeline.validationText or warning then timeline.positionLabel:SetTextColor(1, 0.4, 0.3)
+        else timeline.positionLabel:SetTextColor(1, 1, 1) end
+    else
+        timeline.positionLabel:SetText("")
     end
     timeline.durationBox:SetText(rule and rule.durationOverride and formatNumber(rule.durationOverride) or "")
     local learnedText
-    local hintDuration, hintEstimated = duration, estimated
-    if spellID then hintDuration, hintEstimated = ns.spellDuration(rule, spellID) end
     if rule and rule.durationOverride then
         learnedText = L("set by you")
     elseif hintDuration then
@@ -10078,21 +10266,28 @@ function ns.refreshTimeline(rule)
         learnedText = L("unknown until the effect was seen once")
     end
     if hintDuration and hintEstimated then learnedText = learnedText .. " · " .. L("estimated in combat") end
-    if nodeSelected and marker.anchor == "end" and not hintDuration then
-        learnedText = L("seconds before the end need a duration")
+    if not spellID and rule and rule.spellIDs and #rule.spellIDs > 1 then
+        learnedText = L("Group reference: longest known duration; each spell uses its own.")
+    elseif nodeSelected and timeline.modeChosen and not hintDuration and marker.anchor ~= timeline.inputAnchor then
+        learnedText = L("Duration unknown; enter seconds to set timing.")
     end
+    timeline.durationToggle:SetText((timeline.showDuration and "− " or "+ ") .. L(rule and rule.durationOverride and "Duration: manual" or "Duration: auto"))
     timeline.durationHint:SetText(learnedText)
+    timeline.durationHint:SetTextColor(0.72, 0.72, 0.72)
     -- The property row belongs to the selected node: shown only for an inner node, never as empty fields.
-    timeline.timingLabel:SetShown(nodeSelected)
-    for _, region in ipairs({ timeline.anchorChoice, timeline.valueBox, timeline.valueUnit,
-        timeline.durationLabel, timeline.durationBox, timeline.durationHint }) do
+    timeline.timingLabel:SetShown(nodeSelected and off)
+    for _, region in ipairs({ timeline.modeStart, timeline.modeEnd, timeline.valueBox, timeline.valueUnit,
+        timeline.positionLabel, timeline.durationToggle }) do
         region:SetShown(nodeSelected and not off)
     end
+    timeline.durationLabel:SetShown(nodeSelected and not off and timeline.showDuration == true)
+    timeline.durationBox:SetShown(nodeSelected and not off and timeline.showDuration == true)
+    timeline.durationHint:SetShown(nodeSelected and not off and timeline.showDuration == true)
     -- A group node can be removed on the group line; on a spell's track it is removed for that spell only.
     timeline.removeButton:SetShown(nodeSelected and not spellID)
     timeline.offButton:SetShown(nodeSelected and spellID ~= nil and not off)
     timeline.relinkButton:SetShown(nodeSelected and spellID ~= nil and ns.Markers.GetOverride(rule, spellID, selected) ~= nil)
-    timeline.frame:SetHeight((nodeSelected and 146 or 108) + spellsExtra)
+    timeline.frame:SetHeight((nodeSelected and (off and 145 or (timeline.showDuration and 210 or 178)) or 108) + spellsExtra)
 end
 
 function ns.layoutTimeline(y)
@@ -10114,20 +10309,29 @@ function ns.layoutTimeline(y)
     timeline.track:SetPoint("TOPRIGHT", frame, "TOPRIGHT", ns.Layout.RIGHT - 28, -48)
     timeline.timingLabel:ClearAllPoints()
     timeline.timingLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", ns.Layout.PAD, -114)
-    timeline.anchorChoice:ClearAllPoints()
-    timeline.anchorChoice:SetPoint("LEFT", timeline.timingLabel, "RIGHT", -6, -2)
-    ns.Layout.setDropdownWidth(timeline.anchorChoice, 190)
+    timeline.modeStart:ClearAllPoints()
+    timeline.modeStart:SetPoint("TOPLEFT", timeline.positionLabel, "BOTTOMLEFT", 0, -7)
+    timeline.modeEnd:ClearAllPoints()
+    timeline.modeEnd:SetPoint("LEFT", timeline.modeStart, "RIGHT", 4, 0)
     timeline.valueBox:ClearAllPoints()
-    timeline.valueBox:SetPoint("LEFT", timeline.anchorChoice, "RIGHT", -4, 2)
+    timeline.valueBox:SetPoint("LEFT", timeline.modeEnd, "RIGHT", 12, 0)
     timeline.valueUnit:ClearAllPoints()
     timeline.valueUnit:SetPoint("LEFT", timeline.valueBox, "RIGHT", 6, 0)
+    timeline.positionLabel:ClearAllPoints()
+    timeline.positionLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", ns.Layout.PAD, -110)
+    timeline.positionLabel:SetPoint("TOPRIGHT", frame, "TOPRIGHT", ns.Layout.RIGHT, -110)
+    timeline.positionLabel:SetHeight(16)
+    timeline.positionLabel:SetJustifyH("LEFT")
+    timeline.positionLabel:SetWordWrap(false)
+    timeline.durationToggle:ClearAllPoints()
+    timeline.durationToggle:SetPoint("TOPRIGHT", frame, "TOPRIGHT", ns.Layout.RIGHT, -133)
     timeline.durationLabel:ClearAllPoints()
-    timeline.durationLabel:SetPoint("LEFT", timeline.valueUnit, "RIGHT", 24, 0)
+    timeline.durationLabel:SetPoint("TOPLEFT", timeline.modeStart, "BOTTOMLEFT", 0, -9)
     timeline.durationBox:ClearAllPoints()
-    timeline.durationBox:SetPoint("LEFT", timeline.durationLabel, "RIGHT", 10, 0)
+    timeline.durationBox:SetPoint("LEFT", timeline.durationLabel, "RIGHT", 10, -2)
     timeline.durationHint:ClearAllPoints()
     timeline.durationHint:SetPoint("LEFT", timeline.durationBox, "RIGHT", 8, 0)
-    timeline.durationHint:SetPoint("RIGHT", frame, "RIGHT", ns.Layout.RIGHT, 0)
+    timeline.durationHint:SetWidth(300)
     timeline.durationHint:SetJustifyH("LEFT")
     frame:Show()
     ns.refreshTimeline(ns.timelineRule())
@@ -10156,17 +10360,61 @@ local function buildMessageControls()
     end)
     ns.Skin.Register(echoStartPosition, "button")
     auraEditor.echoStartPosition = echoStartPosition
+    local echoBubbleLockButton = CreateFrame("Button", nil, auraEditor, "UIPanelButtonTemplate")
+    echoBubbleLockButton:SetSize(190, 24)
+    echoBubbleLockButton:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", ns.Layout.PAD, -76)
+    echoBubbleLockButton:SetScript("OnClick", function()
+        local echo = ns.SealEcho
+        if not (echo and echo.IsBubbleLocked and echo.SetBubbleLocked) then return end
+        echo.SetBubbleLocked(not echo.IsBubbleLocked())
+        ns.Layout.layoutEditorFocus(true)
+    end)
+    addHelpTooltip(echoBubbleLockButton, "Bubble position and click-through",
+        "Unlocked: drag the bubble to move it. Drag the lower-right corner to resize it. Locked: clicks pass through the bubble.")
+    ns.Skin.Register(echoBubbleLockButton, "button")
+    auraEditor.echoBubbleLockButton = echoBubbleLockButton
+    local echoBubbleResetButton = CreateFrame("Button", nil, auraEditor, "UIPanelButtonTemplate")
+    echoBubbleResetButton:SetSize(128, 24)
+    echoBubbleResetButton:SetPoint("TOPRIGHT", auraEditor, "TOPRIGHT", ns.Layout.RIGHT, -76)
+    echoBubbleResetButton:SetText(L("Reset position"))
+    echoBubbleResetButton:SetScript("OnClick", function()
+        local echo = ns.SealEcho
+        if echo and echo.ResetBubblePosition then echo.ResetBubblePosition() end
+    end)
+    addHelpTooltip(echoBubbleResetButton, "Reset position", "Reset bubble position to its default.")
+    ns.Skin.Register(echoBubbleResetButton, "button")
+    auraEditor.echoBubbleResetButton = echoBubbleResetButton
+    local echoBubbleSizeLabel = createLabel(auraEditor, "Bubble size", "WoWraVoxFontNormalSmall")
+    echoBubbleSizeLabel:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", ns.Layout.PAD, -111)
+    auraEditor.echoBubbleSizeLabel = echoBubbleSizeLabel
+    local echoBubbleSizeValue = createLabel(auraEditor, "24 px", "WoWraVoxFontNormalSmall")
+    auraEditor.echoBubbleSizeValue = echoBubbleSizeValue
+    local echoBubbleSizeSlider = makeVolumeSlider(auraEditor, "TOPLEFT", auraEditor, ns.Layout.PAD + 78, -108,
+        function(size)
+            if auraEditor.echoBubbleSizeSlider and auraEditor.echoBubbleSizeSlider.suppressValueChange then return end
+            local echo = ns.SealEcho
+            if echo and echo.SetBubbleSize then echo.SetBubbleSize(size) end
+            local actualSize = echo and echo.GetBubbleSize and echo.GetBubbleSize() or size
+            echoBubbleSizeValue:SetText(tostring(actualSize) .. " px")
+        end, 12, 48, 1, 200, "12 px", "48 px")
+    echoBubbleSizeSlider:SetPoint("TOPLEFT", auraEditor, "TOPLEFT", ns.Layout.PAD + 78, -108)
+    addHelpTooltip(echoBubbleSizeSlider, "Bubble size",
+        "Unlocked: drag the bubble to move it. Drag the lower-right corner to resize it. Locked: clicks pass through the bubble.")
+    auraEditor.echoBubbleSizeSlider = echoBubbleSizeSlider
     local readyPanel = buildAuraNotificationPanel("ready", "Ready")
     local usedPanel = buildAuraNotificationPanel("used", L("Start"))
+    -- TTS test buttons: speak the rule's message field with its own voice, volume and speed. No rule = failure.
+    function ns.testSpeak(rule, messageField)
+        local message = rule and ns.formatRuleNotificationMessage(rule, rule[messageField], ns.previewContext(rule)) or ""
+        if rule and playTTS(rule.voiceID, message, rule.volume, rule.speechSpeed) then
+            setStatus("TTS test sent to WoW. Check audio in game.")
+        else
+            setStatus("TTS test could not be sent to WoW.", true)
+        end
+    end
     stacksReachedPanel.ttsTest:SetScript("OnClick", function()
         saveDetails()
-        local rule = selectedAura()
-        local message = rule and ns.formatRuleNotificationMessage(rule, rule.stacksReachedMessage, ns.previewContext(rule)) or ""
-        if not rule or not playTTS(rule.voiceID, message, rule.volume, rule.speechSpeed) then
-            setStatus("TTS test could not be sent to WoW.", true)
-        else
-            setStatus("TTS test sent to WoW. Check audio in game.")
-        end
+        ns.testSpeak(selectedAura(), "stacksReachedMessage")
     end)
     applyEnabledCheck, applyMessageBox, testApplyButton = applyPanel.ttsEnabled, applyPanel.ttsMessage, applyPanel.ttsTest
     expireEnabledCheck, expireMessageBox, testExpireButton = expirePanel.ttsEnabled, expirePanel.ttsMessage, expirePanel.ttsTest
@@ -10337,21 +10585,21 @@ local function buildMessageControls()
     ns.Layout.buildPanelHeader(auraEditor.voice, "TTS")
     auraEditor.voiceLabel = createLabel(auraEditor.voicePanel, "Voice", "WoWraVoxFontNormalSmall")
     voiceDropdown = createVoiceDropdown(auraEditor.voicePanel, "TOPLEFT", auraEditor.voicePanel, 12, -43, function(voiceID)
-    local rule = selectedAura() or selectedItem() or selectedSkill()
+    local rule = selectedRule()
     if rule then rule.voiceID = voiceID end
     end)
     auraEditor.volumeLabel = createLabel(auraEditor.voicePanel, "Volume", "WoWraVoxFontNormalSmall")
     volumeSlider = makeVolumeSlider(auraEditor.voicePanel, "TOPLEFT", auraEditor.voicePanel, 0, -43, function(value)
-    local rule = selectedAura() or selectedItem() or selectedSkill()
+    local rule = selectedRule()
     if rule then rule.volume = value; volumeValue:SetText(tostring(value)) end
 end)
 volumeValue = createLabel(auraEditor.voicePanel, "80", "WoWraVoxFontHighlight")
 volumeValue:SetPoint("LEFT", volumeSlider, "RIGHT", 8, 0)
 auraEditor.speedLabel = createLabel(auraEditor.voicePanel, "Speech speed", "WoWraVoxFontNormalSmall")
 auraEditor.speedSlider = makeVolumeSlider(auraEditor.voicePanel, "TOPLEFT", auraEditor.voicePanel, 0, -43, function(value)
-    local rule = selectedAura() or selectedItem() or selectedSkill()
+    local rule = selectedRule()
     if rule then rule.speechSpeed = value; auraEditor.speedValue:SetText(tostring(value) .. "%") end
-end, 100, 200, 10, 90)
+end, 100, 200, 10, 90, "100%", "200%")
 auraEditor.speedValue = createLabel(auraEditor.voicePanel, "100%", "WoWraVoxFontHighlight")
 auraEditor.speedValue:SetPoint("LEFT", auraEditor.speedSlider, "RIGHT", 8, 0)
     auraEditor.voiceTest = CreateFrame("Button", nil, auraEditor.voicePanel, "UIPanelButtonTemplate")
@@ -10367,8 +10615,6 @@ auraEditor.speedValue:SetPoint("LEFT", auraEditor.speedSlider, "RIGHT", 8, 0)
         end
     end)
     ns.Skin.Register(auraEditor.voiceTest, "button")
-if auraEditor.speedSlider.Low then auraEditor.speedSlider.Low:SetText("100%") end
-if auraEditor.speedSlider.High then auraEditor.speedSlider.High:SetText("200%") end
 auraEditor.voice.controls = { auraEditor.voiceLabel, voiceDropdown, auraEditor.volumeLabel, volumeSlider, volumeValue,
         auraEditor.speedLabel, auraEditor.speedSlider, auraEditor.speedValue, auraEditor.voiceTest }
 
@@ -11053,7 +11299,7 @@ local function wireScreenRow(row, helpText)
         saveDetails()
         local rule = selectedRule()
         local checked = row.enabled:GetChecked()
-        local message = rule and (checked == true or checked == 1)
+        local message = rule and (ns.isChecked(checked))
             and ns.formatRuleNotificationMessage(rule, row.text:GetText(), ns.previewContext(rule)) or ""
         if rule and ns.showScreenText(rule, row.eventKey,
             message, true) then
@@ -11099,7 +11345,7 @@ local function onAuraToggle()
     if editorLoading or not selectedAura() then return end
     saveDetails()
     local checked = ruleEnabledCheck:GetChecked()
-    selectedAuraRule.enabled = checked == true or checked == 1
+    selectedAuraRule.enabled = ns.isChecked(checked)
     rebuildAuraWatches()
     syncAllAuras(true)
     refreshList()
@@ -11109,13 +11355,13 @@ ruleEnabledCheck:SetScript("OnClick", function()
         onAuraToggle()
     elseif selectedItem() and not editorLoading then
         local checked = ruleEnabledCheck:GetChecked()
-        selectedItemRule.enabled = checked == true or checked == 1
+        selectedItemRule.enabled = ns.isChecked(checked)
         itemCooldownStates[selectedItemRule] = nil
         ns.queueItemScan(0.1)
         refreshList()
     elseif selectedSkill() and not editorLoading then
         local checked = ruleEnabledCheck:GetChecked()
-        selectedSkillRule.enabled = checked == true or checked == 1
+        selectedSkillRule.enabled = ns.isChecked(checked)
         ns.SkillTracking.ResetRule(selectedSkillRule)
         scanSkillRules()
         refreshList()
@@ -11125,85 +11371,49 @@ auraEditor.oneEffectCheck:SetScript("OnClick", function(self)
     if editorLoading or not selectedAura() or selectedAuraRule.builtin then return end
     saveDetails()
     local checked = self:GetChecked()
-    selectedAuraRule.oneEffect = checked == true or checked == 1
+    selectedAuraRule.oneEffect = ns.isChecked(checked)
     rebuildAuraWatches()
     syncAllAuras(true)
 end)
-auraEditor.allRanksCheck:SetScript("OnClick", function(self)
-    if editorLoading or not selectedAura() then return end
-    saveDetails()
-    local checked = self:GetChecked()
-    selectedAuraRule.allRanks = checked == true or checked == 1
-    rebuildAuraWatches()
-    syncAllAuras(true)
-end)
-addHelpTooltip(auraEditor.allRanksCheck, "Track all ranks",
-    "Every rank of a spell you added counts as that spell (Lay on Hands rank 1, 2 and 3). The ranks are found once in the background and remembered.")
-ns.Skin.Register(auraEditor.allRanksCheck, "checkbox")
 addHelpTooltip(auraEditor.oneEffectCheck, "Treat triggers as one effect",
     "Announces when the first trigger appears and when the last one is gone. Use it for an effect that applies several auras, such as Bloodlust and its Sated debuff.")
 for _, panel in pairs(ns.notificationPanels) do
     local notificationPanel = panel
-    panel.ttsEnabled:SetScript("OnClick", function()
+    local function onToggleClick()
         if selectedAura() then onAuraToggle() else saveDetails() end
         ns.Layout.setPanelExpanded(notificationPanel, true)
         ns.setNotificationPanelShown(notificationPanel, true)
         layoutSharedEditor(selectedCategory == "auras")
-    end)
-    panel.soundEnabled:SetScript("OnClick", function()
-        if selectedAura() then onAuraToggle() else saveDetails() end
-        ns.Layout.setPanelExpanded(notificationPanel, true)
-        ns.setNotificationPanelShown(notificationPanel, true)
-        layoutSharedEditor(selectedCategory == "auras")
-    end)
+    end
+    panel.ttsEnabled:SetScript("OnClick", onToggleClick)
+    panel.soundEnabled:SetScript("OnClick", onToggleClick)
     addHelpTooltip(panel.ttsEnabled, "TTS", "Speak a message when this event occurs.")
     addHelpTooltip(panel.soundEnabled, "Sound", "Play a Blizzard sound when this event occurs.")
-    addHelpTooltip(panel.soundChoice, "Sound", "Choose a Blizzard sound effect.")
+    addHelpTooltip(panel.soundChoice.hit, "Sound", "Select a sound to preview it. Click outside to close.")
     addHelpTooltip(panel.soundChannel, "Audio channel", "Choose the WoW playback channel for this sound.")
     addHelpTooltip(panel.soundTest, "Test notification", "Play the selected sound on the selected channel.")
 end
 
 ns.notificationPanels.beforeExpire.ttsTest:SetScript("OnClick", function()
     saveDetails()
-    local rule = selectedAuraRule
-    local key = ns.notificationPanels.beforeExpire.eventKey
-    if rule and not playTTS(rule.voiceID, ns.formatRuleNotificationMessage(rule, rule[key .. "Message"], ns.previewContext(rule)), rule.volume, rule.speechSpeed) then
-        setStatus("TTS test could not be sent to WoW.", true)
-    else
-        setStatus("TTS test sent to WoW. Check audio in game.")
-    end
+    ns.testSpeak(selectedAuraRule, ns.notificationPanels.beforeExpire.eventKey .. "Message")
 end)
 testApplyButton:SetScript("OnClick", function()
     saveDetails()
-    if selectedAuraRule and not playTTS(selectedAuraRule.voiceID, ns.formatRuleNotificationMessage(selectedAuraRule, selectedAuraRule.applyMessage, ns.previewContext(selectedAuraRule)), selectedAuraRule.volume, selectedAuraRule.speechSpeed) then
-        setStatus("TTS test could not be sent to WoW.", true)
-    else
-        setStatus("TTS test sent to WoW. Check audio in game.")
-    end
+    ns.testSpeak(selectedAuraRule, "applyMessage")
 end)
 testExpireButton:SetScript("OnClick", function()
     saveDetails()
-    if selectedAuraRule and not playTTS(selectedAuraRule.voiceID, ns.formatRuleNotificationMessage(selectedAuraRule, selectedAuraRule.expireMessage, ns.previewContext(selectedAuraRule)), selectedAuraRule.volume, selectedAuraRule.speechSpeed) then
-        setStatus("TTS test could not be sent to WoW.", true)
-    else
-        setStatus("TTS test sent to WoW. Check audio in game.")
-    end
+    ns.testSpeak(selectedAuraRule, "expireMessage")
 end)
 function ns.TestCurrentReady()
     saveDetails()
-    local readyRule = selectedItem() or selectedSkill()
-    local message = readyRule and ns.formatRuleNotificationMessage(readyRule, readyRule.message, ns.previewContext(readyRule)) or ""
-    if readyRule and not playTTS(readyRule.voiceID, message, readyRule.volume, readyRule.speechSpeed) then
-        setStatus("TTS test could not be sent to WoW.", true)
-    else
-        setStatus("TTS test sent to WoW. Check audio in game.")
-    end
+    ns.testSpeak(selectedItem() or selectedSkill(), "message")
 end
 testItemButton:SetScript("OnClick", ns.TestCurrentReady)
 
 addHelpTooltip(ruleNameBox, "Rule name", "Display name for this rule.")
 addHelpTooltip(ruleEnabledCheck, "Active", "Enable or disable this rule.")
-addHelpTooltip(triggerInputBox, "Triggers", "Search by spell name or enter one or more comma-separated spell IDs.")
 addHelpTooltip(triggerAddButton, "Add triggers", "Spell IDs are the most reliable lookup. Name search depends on names available to the client and may be incomplete. Review the effect before adding.")
 addHelpTooltip(triggerInputBox, "Spell lookup", "Spell IDs are the most reliable lookup. Name search depends on names available to the client and may be incomplete. Review the effect before adding.")
 addHelpTooltip(applyEnabledCheck, "TTS", "Speak a message when this aura event occurs.")
@@ -12108,7 +12318,7 @@ function ns.createSettingsPanel()
         check.label = label
         check:SetScript("OnClick", function(self)
             local checked = self:GetChecked()
-            local enabled = checked == true or checked == 1
+            local enabled = ns.isChecked(checked)
             WoWraVoxDB.settings[definition.key] = enabled
             if definition.key == "estimatedAuraWarnings" then
                 syncAllAuras(false)
@@ -12127,9 +12337,7 @@ function ns.createSettingsPanel()
         local duckSlider = makeVolumeSlider(settingsPanel, "TOPLEFT", settingsPanel, 0, 0, function(value)
             WoWraVoxDB.settings.duckPercent = value
             duckValue:SetText(tostring(value) .. "%")
-        end, 5, 90, 5, 110)
-        if duckSlider.Low then duckSlider.Low:SetText("") end
-        if duckSlider.High then duckSlider.High:SetText("") end
+        end, 5, 90, 5, 110, "", "")
         duckValue:SetPoint("LEFT", duckSlider, "RIGHT", 8, 0)
         local duckCurrent = tonumber(WoWraVoxDB.settings.duckPercent) or 50
         duckSlider:SetValue(duckCurrent)
@@ -12143,9 +12351,7 @@ function ns.createSettingsPanel()
         local leadSlider = makeVolumeSlider(settingsPanel, "TOPLEFT", settingsPanel, 0, 0, function(value)
             WoWraVoxDB.settings.duckLead = value / 100
             leadValue:SetText(value == 0 and "0.00 s" or string.format("%.2f s", value / 100))
-        end, -20, 0, 5, 110)
-        if leadSlider.Low then leadSlider.Low:SetText("") end
-        if leadSlider.High then leadSlider.High:SetText("") end
+        end, -20, 0, 5, 110, "", "")
         leadValue:SetPoint("LEFT", leadSlider, "RIGHT", 8, 0)
         local leadCurrent = math.floor((tonumber(WoWraVoxDB.settings.duckLead) or 0) * 100 + 0.5)
         leadSlider:SetValue(leadCurrent)
@@ -12165,9 +12371,7 @@ function ns.createSettingsPanel()
         local slider = makeVolumeSlider(settingsPanel, "TOPLEFT", settingsPanel, scaleX + 96, -62, function(value)
             pending = value
             scaleValue:SetText(tostring(value) .. "%")
-        end, 70, 130, 5, 110)
-        if slider.Low then slider.Low:SetText("") end
-        if slider.High then slider.High:SetText("") end
+        end, 70, 130, 5, 110, "", "")
         scaleValue:SetPoint("LEFT", slider, "RIGHT", 8, 0)
         settingsPanel.scaleLabel, settingsPanel.scaleSlider = scaleLabel, slider -- placed by layoutProfileControls
         local current = math.floor((tonumber(WoWraVoxProfilesDB and WoWraVoxProfilesDB.uiScale) or 1) * 100 + 0.5)
@@ -12471,7 +12675,7 @@ function ns.createSettingsPanel()
     addHelpTooltip(characterProfileDropdown, "Profile", "Choose the profile used by this character.")
     addHelpTooltip(newProfileButton, "New profile", "Create a profile with the three starter rules.")
     addHelpTooltip(copyProfileButton, "Copy profile", "Copy the selected profile for this character.")
-    addHelpTooltip(diagnosticsToggle, L("Combat diagnostics"), L("Temporary debug controls. Settings reset on /reload."))
+    addHelpTooltip(diagnosticsToggle, L("Combat diagnostics"), L("Debug logging, a test announcement and the log window."))
     addHelpTooltip(skinDropdown, "Interface skin", "Choose the look of the WoWraVox window. The change applies after /reload.")
     for _, button in ipairs({ skinReload, newProfileButton, copyProfileButton, diagnosticsToggle, testTTSButton, showLogButton }) do
         ns.Skin.Register(button, "button")
@@ -12701,7 +12905,7 @@ function ns.createOptions()
     optionsFrame.settingsButton:SetScript("OnClick", function()
         if settingsPanel:IsShown() then settingsPanel:Hide() else settingsPanel:Show() end
     end)
-    addHelpTooltip(optionsFrame.settingsButton, "Display options", "Configure tooltip IDs.")
+    addHelpTooltip(optionsFrame.settingsButton, "Display options", "Tooltip IDs, game sound lowering, window scale, skin, profiles and diagnostics.")
     ns.Skin.Register(optionsFrame.settingsButton, "button")
     if ns.Skin.Data() then optionsFrame.settingsButton:SetBackdrop(nil) end -- the button art replaces the backdrop
 
@@ -12929,7 +13133,6 @@ function ns.onEvent(self, event, ...)
         end
         ns.AuraSoundFallback.RestoreDebugLog()
         ns.SkillTracking.SetDebugEnabled(WoWraVoxProfilesDB and WoWraVoxProfilesDB.debugEnabled == true, true)
-        ns.AuraSoundFallback.Log("STARTUP", "screen icon picker scope fix loaded")
         ns.Profiles.CreateInitialProfile()
         ns.NormalizeAllProfiles()
         local stamp = clock()

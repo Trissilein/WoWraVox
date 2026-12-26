@@ -242,14 +242,39 @@ local function stopBubbleDrag(frame)
     anchorBubbles(frame, position)
 end
 
+local function applyBubbleLock(frame, locked)
+    if locked then
+        stopBubbleDrag(frame)
+        if frame.resizeX then
+            frame.resizeX = nil
+            if frame.settings then frame.settings.echoBubbleSize = frame.bubbleSize end
+        end
+        frame:SetScript("OnUpdate", nil)
+        frame:EnableMouse(false)
+        frame.grip:EnableMouse(false)
+        frame.grip:Hide()
+        frame.outline:Hide()
+    else
+        frame:EnableMouse(true)
+        frame.grip:EnableMouse(true)
+        frame.outline:Show()
+        frame.grip:Show()
+        frame:SetScript("OnUpdate", frame.editOnUpdate)
+    end
+end
+
 local function sizeBubbles(frame, size)
     size = math.max(12, math.min(48, size))
     if frame.bubbleSize == size then return end
     frame.bubbleSize = size
-    frame:SetSize(maxEchoStacks * size + (maxEchoStacks - 1) * 4, size)
+    local iconWidth = maxEchoStacks * size + (maxEchoStacks - 1) * 4
+    frame:SetSize(iconWidth, size)
     for index, slot in ipairs(frame.slots) do
         slot:SetSize(size, size)
         slot:SetPoint("LEFT", frame, "LEFT", (index - 1) * (size + 4), 0)
+    end
+    for _, label in ipairs(frame.stackLabels) do
+        label:SetFont("Fonts\\FRIZQT__.TTF", math.max(10, math.floor(size * 0.46 + 0.5)), "OUTLINE")
     end
 end
 
@@ -268,15 +293,18 @@ local function createBubbleContainer(frame, spellIDs)
                 button:EnableMouse(false)
                 local bar = CreateFrame("StatusBar", nil, button)
                 bar:SetAllPoints(slot)
+                -- Keep the matched Echo's full artwork and original square border.
                 bar:SetStatusBarTexture([[Interface\Buttons\WHITE8X8]])
-                local icon = bar:GetStatusBarTexture()
-                local mask = bar:CreateMaskTexture()
-                mask:SetTexture([[Interface\CharacterFrame\TempPortraitAlphaMask]],
-                    "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-                mask:SetAllPoints(slot)
-                icon:AddMaskTexture(mask)
-                button:SetIcon(icon)
-                -- The native binding fills this pip at its stack threshold.
+                button:SetIcon(bar:GetStatusBarTexture())
+                -- Bind the number to the same aura as the first icon. Never show swing estimates here.
+                if index == 1 and button.SetApplicationCount then
+                    local label = bar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+                    label:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", -1, 1)
+                    label:SetTextColor(1, 1, 1)
+                    if pcall(button.SetApplicationCount, button, label, {}) then
+                        frame.stackLabels[#frame.stackLabels + 1] = label
+                    end
+                end
                 button:SetApplicationBar(bar, { minApplications = index - 1, maxApplications = index })
             end,
         })
@@ -297,7 +325,7 @@ local function createBubbles(frame)
         self.dragging = true
     end)
     frame:SetScript("OnDragStop", stopBubbleDrag)
-    frame.slots, frame.views = {}, {}
+    frame.slots, frame.views, frame.stackLabels = {}, {}, {}
     for index = 1, maxEchoStacks do frame.slots[index] = CreateFrame("Frame", nil, frame) end
 
     local outline = CreateFrame("Frame", nil, frame, "BackdropTemplate")
@@ -307,12 +335,14 @@ local function createBubbles(frame)
     outline:SetBackdrop({ edgeFile = [[Interface\Buttons\WHITE8X8]], edgeSize = 1 })
     outline:SetBackdropBorderColor(0.82, 0.68, 0.36, 0.9)
     outline:EnableMouse(false)
+    frame.outline = outline
     local grip = CreateFrame("Button", nil, outline)
     grip:SetSize(12, 12)
     grip:SetPoint("BOTTOMRIGHT", outline, "BOTTOMRIGHT", 3, -3)
     grip:SetNormalTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Up]])
     grip:SetHighlightTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Highlight]])
     grip:SetPushedTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Down]])
+    frame.grip = grip
     grip:SetScript("OnMouseDown", function(_, button)
         if button == "LeftButton" then frame.resizeX, frame.resizeSize = GetCursorPosition(), frame.bubbleSize end
     end)
@@ -327,25 +357,26 @@ local function createBubbles(frame)
         finishResize()
         outline:Hide()
     end)
-    outline:Hide()
-    frame:SetScript("OnUpdate", function(self)
+    frame.editOnUpdate = function(self)
         if self.resizeX then
             local delta = (GetCursorPosition() - self.resizeX) / self:GetEffectiveScale()
             local size = math.floor(self.resizeSize + 2 * delta / maxEchoStacks + 0.5)
             sizeBubbles(self, size)
         end
-        outline:SetShown(self.dragging or self.resizeX ~= nil or self:IsMouseOver()
-            or (outline:IsShown() and grip:IsMouseOver()))
-    end)
+    end
 
     -- Static filters let a seal change swap views without modifying native filters in combat.
     for spellID in pairs(echoes) do
         frame.views[spellID] = createBubbleContainer(frame, { [spellID] = true })
     end
     frame.views[0] = createBubbleContainer(frame, echoes)
+
+    sizeBubbles(frame, tonumber(frame.settings and frame.settings.echoBubbleSize) or 20)
 end
 
 function Echo.RefreshBubbles()
+    local settings = WoWraVoxDB and WoWraVoxDB.settings
+    if settings and settings.echoBubbleLocked == nil then settings.echoBubbleLocked = true end
     if not (Echo.IsEnabled() and Echo.IsAvailable()) then
         if bubbles then bubbles:Hide() end
         return
@@ -362,13 +393,13 @@ function Echo.RefreshBubbles()
         end
         bubbles = frame
     end
-    local settings = WoWraVoxDB.settings
     if bubbles.settings ~= settings then
         bubbles:Hide()
         bubbles.settings = settings
         sizeBubbles(bubbles, tonumber(settings.echoBubbleSize) or 20)
         anchorBubbles(bubbles, settings.echoBubblePosition)
     end
+    applyBubbleLock(bubbles, settings.echoBubbleLocked)
     local seal = estimate.seal
     local view = bubbles.views[seal or 0]
     if seal and not ns._Aura.stackRuleMatches(Echo.GetRule(), seal) then view = nil end
@@ -378,6 +409,38 @@ function Echo.RefreshBubbles()
         if view then view:Show() end
     end
     bubbles:Show()
+end
+
+function Echo.IsBubbleLocked()
+    local settings = WoWraVoxDB and WoWraVoxDB.settings
+    return not (settings and settings.echoBubbleLocked == false)
+end
+
+function Echo.SetBubbleLocked(locked)
+    local settings = WoWraVoxDB and WoWraVoxDB.settings
+    if not settings then return Echo.IsBubbleLocked() end
+    settings.echoBubbleLocked = locked ~= false
+    if bubbles then applyBubbleLock(bubbles, settings.echoBubbleLocked) end
+    return settings.echoBubbleLocked
+end
+
+function Echo.GetBubbleSize()
+    local settings = WoWraVoxDB and WoWraVoxDB.settings
+    return math.max(12, math.min(48, tonumber(settings and settings.echoBubbleSize) or 20))
+end
+
+function Echo.SetBubbleSize(size)
+    size = math.max(12, math.min(48, tonumber(size) or 20))
+    local settings = WoWraVoxDB and WoWraVoxDB.settings
+    if settings then settings.echoBubbleSize = size end
+    if bubbles then sizeBubbles(bubbles, size) end
+    return size
+end
+
+function Echo.ResetBubblePosition()
+    local settings = WoWraVoxDB and WoWraVoxDB.settings
+    if settings then settings.echoBubblePosition = nil end
+    if bubbles then anchorBubbles(bubbles, nil) end
 end
 
 local function expireCount(now)

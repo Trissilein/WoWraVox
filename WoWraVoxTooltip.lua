@@ -6,8 +6,10 @@ local function publicID(value)
     return nil
 end
 
+local function rawIndex(object, key) return object[key] end
+
 local function field(data, key)
-    local ok, value = pcall(function() return data[key] end)
+    local ok, value = pcall(rawIndex, data, key)
     if not ok or (issecretvalue and issecretvalue(value)) then return nil end
     return value
 end
@@ -372,7 +374,7 @@ local function cdmFrameActive(frame)
 end
 
 -- Times straight from the Cooldown Manager. In combat its start and remaining time are hidden, but the aura instance
--- and the full duration of an aura frame stay readable (measured with /wvcdm); a buff bar has no duration of its own,
+-- and the full duration of an aura frame stay readable (measured with the dev CDM debug addon); a buff bar has no duration of its own,
 -- so it is looked up on the Essential/Utility frame showing the same aura instance.
 local function publicNumber(value)
     if type(value) ~= "number" or (issecretvalue and issecretvalue(value)) then return nil end
@@ -808,99 +810,6 @@ function ns.AuraCDM.RefreshSignals()
         end
     end
     return count
-end
-
--- /wvcdm: what the lit buff icons of the Cooldown Manager expose right now, readable or SECRET. Run it in and out of
--- combat to see whether times can be taken from the icons.
-local function probeValue(value)
-    if issecretvalue and issecretvalue(value) then return "SECRET" end
-    return tostring(value)
-end
-
-function ns.AuraCDM.Probe()
-    local lines = { "combat=" .. tostring(InCombatLockdown and InCombatLockdown()) }
-    for _, name in ipairs({ "EssentialCooldownViewer", "UtilityCooldownViewer", "BuffIconCooldownViewer", "BuffBarCooldownViewer" }) do
-        local viewer = _G[name]
-        if not viewer then lines[#lines + 1] = name .. " missing" end
-        -- every child of the viewer, shown or not: where do the lit buffs live?
-        local childrenOK, childrenError = pcall(function()
-            local children = { viewer:GetChildren() }
-            local out = { name:sub(1, 8) .. " children=" .. #children .. " shown=" .. tostring(viewer:IsShown()) }
-            for index, child in ipairs(children) do
-                if index > 12 then break end
-                local keys = {}
-                for key, value in pairs(child) do
-                    if type(key) == "string" and type(value) ~= "function" and type(value) ~= "table" and #keys < 14 then
-                        keys[#keys + 1] = key .. "=" .. probeValue(value)
-                    end
-                end
-                table.sort(keys)
-                out[#out + 1] = "  #" .. index .. " shown=" .. tostring(child:IsShown()) .. " " .. table.concat(keys, " ")
-            end
-            for _, line in ipairs(out) do lines[#lines + 1] = line end
-        end)
-        if not childrenOK then lines[#lines + 1] = name:sub(1, 8) .. " children error: " .. tostring(childrenError) end
-        local pool = viewer and viewer.itemFramePool
-        if pool and type(pool.EnumerateActive) == "function" then
-            pcall(function()
-                for frame in pool:EnumerateActive() do
-                    local ids = cdmSpellIDs(frame)
-                    local parts = { name:sub(1, 8), "ids=" .. (ids and table.concat(ids, "/") or "?") }
-                    local function add(label, fn)
-                        local ok, value = pcall(fn)
-                        parts[#parts + 1] = label .. "=" .. (ok and probeValue(value) or "error")
-                    end
-                    for _, method in ipairs({ "GetCooldownID", "GetSpellID", "GetAuraSpellID", "GetBaseSpellID" }) do
-                        if type(frame[method]) == "function" then
-                            add((method:gsub("^Get", "")), function() return frame[method](frame) end)
-                        end
-                    end
-                    add("active", function() return frame.isActive end)
-                    add("inst", function() return frame.auraInstanceID end)
-                    local cd = frame.Cooldown or frame.cooldown
-                    if cd and type(cd.GetCooldownTimes) == "function" then
-                        add("cdStart", function() return (cd:GetCooldownTimes()) end)
-                        add("cdDur", function() return select(2, cd:GetCooldownTimes()) end)
-                    else
-                        parts[#parts + 1] = "cooldown=" .. (cd and "noTimes" or "none")
-                    end
-                    add("durObj", function()
-                        local obj = C_UnitAuras and C_UnitAuras.GetAuraDuration and C_UnitAuras.GetAuraDuration("player", frame.auraInstanceID)
-                        return obj and "yes" or "nil"
-                    end)
-                    add("remain", function()
-                        local obj = C_UnitAuras.GetAuraDuration("player", frame.auraInstanceID)
-                        return obj:GetRemainingDuration()
-                    end)
-                    lines[#lines + 1] = table.concat(parts, " ")
-                    -- field names of the icon (not functions), to find where this client keeps spell, aura and time
-                    local keys = {}
-                    for key, value in pairs(frame) do
-                        if type(key) == "string" and type(value) ~= "function" and #keys < 40 then
-                            keys[#keys + 1] = key .. ":" .. type(value):sub(1, 1)
-                        end
-                    end
-                    table.sort(keys)
-                    lines[#lines + 1] = "  fields " .. table.concat(keys, " ")
-                end
-            end)
-        end
-    end
-    return lines
-end
-
-if SlashCmdList then
-    SLASH_WOWRAVOXCDM1 = "/wvcdm"
-    SlashCmdList.WOWRAVOXCDM = function()
-        local lines = ns.AuraCDM.Probe()
-        -- also kept in the saved variables (ns.Log stream "cdmprobe", written on /reload) so the full output can be read from the file
-        if ns.Log then
-            ns.Log.SetCap("cdmprobe", 200)
-            ns.Log.Add("cdmprobe", "run " .. (date and date("%H:%M:%S") or "?"))
-            for i = 1, math.min(#lines, 60) do ns.Log.Add("cdmprobe", lines[i]) end
-        end
-        print("|cff66ccffWVX CDM|r " .. #lines .. " lines saved; /reload writes them to the file")
-    end
 end
 
 -- Blizzard_CooldownViewer can load after this file: without a viewer no CDM signal ever arrives. Hook again when it

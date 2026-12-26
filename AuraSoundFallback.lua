@@ -14,10 +14,8 @@ fallback.categorySoundFiles = {
     ["defensive-external"] = "Interface\\AddOns\\WoWraVox\\Assets\\DefensiveExternal.ogg",
 }
 fallback.debugEnabled = false
-fallback.log = fallback.log or {}
-fallback.maxLogLines = 600
--- Debug lines live in ns.Log ("debug" stream, saved by TrisLogs); the RAM list below is only the fallback without LogStore.
-if ns.Log then ns.Log.SetCap("debug", fallback.maxLogLines) end
+-- Debug lines live in ns.Log ("debug" stream, saved by TrisLogs).
+ns.Log.SetCap("debug", 600)
 
 local registered = {}
 local desired = {}
@@ -32,15 +30,20 @@ local statusCallback
 local lastStatus = { available = false, registered = 0, wanted = 0, refused = 0, removeFailed = 0, queued = false }
 
 local function fetchSharedMediaSound(name)
-    if type(name) ~= "string" or name == "" or not (type(LibStub) == "function" or type(LibStub) == "table") then return nil end
+    if type(name) ~= "string" or name == "" then return nil end
+    local cue = name:match("^WoWraVox:(.+)$")
+    if cue and fallback.categorySoundFiles[cue] then return fallback.categorySoundFiles[cue] end
+    if not (type(LibStub) == "function" or type(LibStub) == "table") then return nil end
     local ok, library = pcall(LibStub, "LibSharedMedia-3.0", true)
     if not (ok and type(library) == "table" and type(library.Fetch) == "function") then return nil end
     local fetched, path = pcall(library.Fetch, library, "sound", name, true)
-    if fetched and type(path) == "string" and path ~= "" then return path end
+    if fetched and ((type(path) == "string" and path ~= "") or (type(path) == "number" and path > 0)) then return path end
 end
 
 local function selectedMediaSound(rule, eventKey)
-    return rule and fetchSharedMediaSound(rule[eventKey .. "SoundMediaName"])
+    local file = rule and fetchSharedMediaSound(rule[eventKey .. "SoundMediaName"])
+    -- AddAuraSound requires a path. Numeric FileDataIDs use PlaySoundFile.
+    if type(file) == "string" then return file end
 end
 
 local function available()
@@ -55,13 +58,7 @@ end
 
 local function appendLog(category, message)
     if not fallback.debugEnabled then return end
-    if ns.Log then
-        ns.Log.Add("debug", tostring(category) .. " " .. tostring(message))
-        return
-    end
-    local line = string.format("%s %s %s", date("%Y-%m-%d %H:%M:%S"), tostring(category), tostring(message))
-    table.insert(fallback.log, line)
-    if #fallback.log > fallback.maxLogLines then table.remove(fallback.log, 1) end
+    ns.Log.Add("debug", tostring(category) .. " " .. tostring(message))
 end
 
 function fallback.Log(category, message)
@@ -87,13 +84,11 @@ function fallback.LogAura(spellID, result, sourceEvent)
 end
 
 function fallback.GetLogLines()
-    if ns.Log then return ns.Log.Lines("debug") end
-    return fallback.log
+    return ns.Log.Lines("debug")
 end
 
 function fallback.ClearLog()
-    if ns.Log then ns.Log.Clear("debug") end
-    wipe(fallback.log)
+    ns.Log.Clear("debug")
     wipe(fallback.lastAuraLog or {})
 end
 
@@ -104,7 +99,7 @@ end
 
 -- Login: the persisted copy is ns.Log's "debug" stream now (no alias to WoWraVoxProfilesDB any more).
 function fallback.RestoreDebugLog()
-    if ns.Log then ns.Log.Prune() end
+    ns.Log.Prune()
 end
 
 function fallback.SetStatusCallback(callback)

@@ -41,7 +41,6 @@ local function clampInner(value)
     if not value then return nil end
     return math.max(Markers.INNER_MIN, math.min(Markers.INNER_MAX, value))
 end
-Markers.ClampInner = clampInner
 
 -- Builds rule.markers from the older fixed fields once, then keeps the list valid: endpoints present and
 -- pinned, positions clamped, keys unique, sorted by position. Idempotent.
@@ -293,10 +292,6 @@ function Markers.SetOverrideTiming(rule, spellID, key, anchor, value, duration)
         local marker = temp.markers[1]
         Markers.SetTiming(temp, k, anchor or marker.anchor or "percent", value, duration)
     end)
-end
-
-function Markers.MoveOverride(rule, spellID, key, at, duration)
-    return editOverride(rule, spellID, key, function(temp, k) Markers.Move(temp, k, at, nil, duration) end)
 end
 
 function Markers.ClearOverride(rule, spellID, key)
