@@ -115,18 +115,41 @@ do
     end
 end
 
--- Windfury: addons get no combat log, but an extra attack shows up as a main-hand swing right after the previous
--- one.  ponytail: any extra attack counts (Reckoning too) and it is no rule in the options window.
+-- Windfury: a group in the aura list that plays its "apply" sound on an extra attack.  Addons get no combat log, but
+-- an extra attack shows up as a main-hand swing right after the previous one.
+-- ponytail: any extra attack counts (Reckoning too).
 do
+    local presetID, media = "windfury", "Oh Yeah"
+    local path = "Interface\\AddOns\\WoWraVox\\Assets\\OhYeah.mp3"
     local last
     local frame = CreateFrame("Frame")
-    local function play()
-        for _, extension in ipairs({ "mp3", "ogg" }) do
-            if PlaySoundFile("Interface\\AddOns\\WoWraVox\\Assets\\OhYeah." .. extension, "Master") then return end
-        end
-        PlaySound(SOUNDKIT and SOUNDKIT.RAID_WARNING or 8959, "Master") -- no file there yet
+
+    -- Created once; a group the player deletes stays deleted.
+    local function createRule()
+        local library = LibStub and LibStub("LibSharedMedia-3.0", true)
+        if library then library:Register("sound", media, path) end
+        if not (ns.newAuraRule and WoWraVoxProfilesDB and WoWraVoxDB and WoWraVoxDB.auras)
+            or WoWraVoxProfilesDB.windfuryRule then return end
+        local rule = ns.newAuraRule()
+        rule.name, rule.presetID = "Windfury", presetID
+        rule.applyEnabled, rule.expireEnabled = false, false
+        rule.applyMessage, rule.expireMessage = "", ""
+        rule.applySoundEnabled, rule.applySoundMediaName = true, media
+        ns.registerNewRule(rule, "auras")
+        table.insert(WoWraVoxDB.auras, rule)
+        WoWraVoxProfilesDB.windfuryRule = true
     end
-    frame:SetScript("OnEvent", function(_, _, _, swingType)
+
+    local function play()
+        for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
+            if rule.presetID == presetID and rule.enabled and ns.Profiles.RuleMatchesCurrentSpecialization(rule) then
+                ns.playNotificationSound(rule, "apply")
+            end
+        end
+    end
+
+    frame:SetScript("OnEvent", function(_, event, _, swingType)
+        if event == "PLAYER_ENTERING_WORLD" then return createRule() end
         if issecretvalue and issecretvalue(swingType) then return end
         local mainHand = Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.MainHand
         if swingType ~= nil and swingType ~= mainHand then return end
@@ -134,6 +157,7 @@ do
         if last and now - last < 0.5 then play() end
         last = now
     end)
+    frame:RegisterEvent("PLAYER_ENTERING_WORLD")
     pcall(frame.RegisterEvent, frame, "PLAYER_SWING")
     SLASH_WOWRAVOXOH1 = "/wvoh"
     SlashCmdList.WOWRAVOXOH = play
