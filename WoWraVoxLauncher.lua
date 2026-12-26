@@ -114,3 +114,27 @@ do
         print("WoWraVox Windfury probe ON. Fight with Windfury, then /wvwf again.")
     end
 end
+
+-- Windfury: addons get no combat log, but an extra attack shows up as a main-hand swing right after the previous
+-- one.  ponytail: any extra attack counts (Reckoning too) and it is no rule in the options window.
+do
+    local last
+    local frame = CreateFrame("Frame")
+    local function play()
+        for _, extension in ipairs({ "mp3", "ogg" }) do
+            if PlaySoundFile("Interface\\AddOns\\WoWraVox\\Assets\\OhYeah." .. extension, "Master") then return end
+        end
+        PlaySound(SOUNDKIT and SOUNDKIT.RAID_WARNING or 8959, "Master") -- no file there yet
+    end
+    frame:SetScript("OnEvent", function(_, _, _, swingType)
+        if issecretvalue and issecretvalue(swingType) then return end
+        local mainHand = Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.MainHand
+        if swingType ~= nil and swingType ~= mainHand then return end
+        local now = GetTime()
+        if last and now - last < 0.5 then play() end
+        last = now
+    end)
+    pcall(frame.RegisterEvent, frame, "PLAYER_SWING")
+    SLASH_WOWRAVOXOH1 = "/wvoh"
+    SlashCmdList.WOWRAVOXOH = play
+end
