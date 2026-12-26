@@ -829,8 +829,8 @@ function ns.newAuraRule()
             stacksReached = ns.newScreenProfile(false, ""),
         },
         voiceID = getDefaultVoiceID(),
-        volume = 80,
-        speechSpeed = 100,
+        volume = 100,
+        speechSpeed = 130,
     }
 end
 
@@ -845,8 +845,8 @@ local function newItemRule(itemID, name, icon, slotID)
         message = (name or "Item") .. " " .. L("ready"),
         screenProfiles = { ready = ns.newScreenProfile(false, "") },
         voiceID = getDefaultVoiceID(),
-        volume = 80,
-        speechSpeed = 100,
+        volume = 100,
+        speechSpeed = 130,
         readySoundEnabled = false,
         readySoundKitID = DEFAULT_NOTIFICATION_SOUND_KIT,
         readySoundChannel = "Master",
@@ -866,8 +866,8 @@ local function newSkillRule(spellID, name, icon)
         message = (name or "Spell") .. " " .. L("ready"),
         screenProfiles = { ready = ns.newScreenProfile(false, "") },
         voiceID = getDefaultVoiceID(),
-        volume = 80,
-        speechSpeed = 100,
+        volume = 100,
+        speechSpeed = 130,
         readySoundEnabled = false,
         readySoundKitID = DEFAULT_NOTIFICATION_SOUND_KIT,
         readySoundChannel = "Master",
@@ -1392,7 +1392,7 @@ local function initializeDatabase()
         rule.expireScreenText = type(rule.expireScreenText) == "string" and rule.expireScreenText or ""
         rule.voiceID = tonumber(rule.voiceID) or getDefaultVoiceID()
         rule.volume = math.max(0, math.min(100, tonumber(rule.volume) or 100))
-        rule.speechSpeed = math.max(100, math.min(200, 100 + math.floor(((tonumber(rule.speechSpeed) or 100) - 100) / 10 + 0.5) * 10))
+        rule.speechSpeed = math.max(100, math.min(200, 100 + math.floor(((tonumber(rule.speechSpeed) or 130) - 100) / 10 + 0.5) * 10))
         ns.normalizeNotificationSettings(rule, "auras")
         ns.normalizeRuleScreenProfiles(rule, "auras", settings)
     end
@@ -1408,7 +1408,7 @@ local function initializeDatabase()
         rule.screenText = type(rule.screenText) == "string" and rule.screenText or ""
         rule.voiceID = tonumber(rule.voiceID) or getDefaultVoiceID()
         rule.volume = math.max(0, math.min(100, tonumber(rule.volume) or 100))
-        rule.speechSpeed = math.max(100, math.min(200, 100 + math.floor(((tonumber(rule.speechSpeed) or 100) - 100) / 10 + 0.5) * 10))
+        rule.speechSpeed = math.max(100, math.min(200, 100 + math.floor(((tonumber(rule.speechSpeed) or 130) - 100) / 10 + 0.5) * 10))
         ns.normalizeNotificationSettings(rule, "items")
         ns.normalizeRuleScreenProfiles(rule, "items", settings)
     end
@@ -1426,7 +1426,7 @@ local function initializeDatabase()
         rule.screenText = type(rule.screenText) == "string" and rule.screenText or ""
         rule.voiceID = tonumber(rule.voiceID) or getDefaultVoiceID()
         rule.volume = math.max(0, math.min(100, tonumber(rule.volume) or 100))
-        rule.speechSpeed = math.max(100, math.min(200, 100 + math.floor(((tonumber(rule.speechSpeed) or 100) - 100) / 10 + 0.5) * 10))
+        rule.speechSpeed = math.max(100, math.min(200, 100 + math.floor(((tonumber(rule.speechSpeed) or 130) - 100) / 10 + 0.5) * 10))
         ns.normalizeNotificationSettings(rule, "skills")
         ns.normalizeRuleScreenProfiles(rule, "skills", settings)
     end
@@ -1438,6 +1438,9 @@ end
 
 function ns.NormalizeAllProfiles()
     local voicesMatched = false
+    -- Once: rules still on the former defaults (80 % volume, 100 % speed) move to 100 % and 130 %.
+    local store = type(WoWraVoxProfilesDB) == "table" and WoWraVoxProfilesDB or nil
+    local raiseDefaults = store and not store.loudFastDefaults
     if not ns.Profiles or not ns.Profiles.ForEachProfileData then return end
     ns.Profiles.ForEachProfileData(function(data)
         if data.version == DB_VERSION then
@@ -1469,9 +1472,16 @@ function ns.NormalizeAllProfiles()
                 end
                 if ns.MatchVoicesToLocale(rules) then voicesMatched = true end
                 ns.RepairVoices(rules)
+                for _, rule in ipairs(raiseDefaults and rules or {}) do
+                    if type(rule) == "table" then
+                        if tonumber(rule.volume) == 80 then rule.volume = 100 end
+                        if tonumber(rule.speechSpeed) == 100 then rule.speechSpeed = 130 end
+                    end
+                end
             end
         end
     end)
+    if raiseDefaults then store.loudFastDefaults = true end
     if voicesMatched and type(WoWraVoxProfilesDB) == "table" then WoWraVoxProfilesDB.voiceLocale = GetLocale() end
 end
 
@@ -13218,7 +13228,7 @@ function ns.onEvent(self, event, ...)
             local ruleID = rule and tostring(rule.id or "selected") or "none"
             local voiceID = rule and tonumber(rule.voiceID) or getDefaultVoiceID()
             local volume = rule and tonumber(rule.volume) or 100
-            local speedPercent = rule and tonumber(rule.speechSpeed) or 100
+            local speedPercent = rule and tonumber(rule.speechSpeed) or 130
             local rate = ns._Aura.getTTSRate(speedPercent)
             local _, result = playTTS(voiceID, L("WoWraVox combat voice test."), volume, speedPercent)
             local inCombat = InCombatLockdown and InCombatLockdown() or false
