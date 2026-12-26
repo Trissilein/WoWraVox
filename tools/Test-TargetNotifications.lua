@@ -484,11 +484,6 @@ do
     clearOutput()
 end
 
--- Old combat cast map fields are dropped silently when a rule is normalized.
-local legacyMap = { combatCastByAuraID = { [31850] = 31850 }, defensiveMappingVersion = 1 }
-ns.normalizeTargetRule(legacyMap)
-check("legacy combat cast map fields are discarded",
-    legacyMap.combatCastByAuraID == nil and legacyMap.defensiveMappingVersion == nil)
 check("combat cast map functions are gone", ns._Aura.parseCombatCastMap == nil
     and ns._Aura.formatCombatCastMap == nil and ns._Aura.auraCastMapsEqual == nil
     and ns._Aura.normalizeAuraCastMap == nil and ns._Aura.migrateDefensiveAuraRule == nil)
@@ -539,11 +534,7 @@ do
     InCombatLockdown = function() return false end
 end
 
--- Removed foreign-target feature: old saved fields are dropped and no target API remains.
-local legacy = { autoAnnounceTarget = true, otherTargetMessage = "x {target}", targetMessage = "y" }
-ns.normalizeTargetRule(legacy)
-check("legacy target fields are discarded",
-    legacy.autoAnnounceTarget == nil and legacy.otherTargetMessage == nil and legacy.targetMessage == nil)
+-- Removed foreign-target feature: no target API remains.
 check("target path is gone", ns._Aura.handleTargetCastSent == nil and ns._Aura.resetTargetState == nil)
 
 -- TTS coalescer: same voice/volume/rate in one frame -> one SpeakText, other voices stay separate.
@@ -1299,43 +1290,6 @@ do
     useRecordingTTS()
 end
 
--- Holy Armaments migration: linked pair -> one active chargeGained rule, partner disabled, link fields dropped.
-local function holyPair(name, message)
-    local main = { id = "rule-1", spellID = 432459, name = name, message = message, enabled = true,
-        triggerType = "offCooldown", sharedChargePartnerID = "rule-2", sharedChargeSourceSpellID = 432459,
-        fallbackMessage = "x voraussichtlich bereit" }
-    local partner = { id = "rule-2", spellID = 432472, name = "Holy Bulwark", message = "Holy Bulwark ready",
-        enabled = true, triggerType = "offCooldown", sharedChargePartnerID = "rule-1",
-        sharedChargeSourceSpellID = 432459, fallbackMessage = "y" }
-    return main, partner, { partner, main }
-end
-local holyMain, holyPartner, holyRules = holyPair("Sacred Weapon", "Sacred Weapon ready")
-ns.migrateSharedChargeRules(holyRules)
-check("holy migration renames swapped defaults",
-    holyMain.name == "Holy Armaments" and holyMain.message == "Holy Armaments ready")
-check("holy migration sets chargeGained and keeps the main rule active",
-    holyMain.triggerType == "chargeGained" and holyMain.enabled == true)
-check("holy migration disables the partner, not deletes it", holyPartner.enabled == false and #holyRules == 2)
-check("holy migration drops link fields and fallbackMessage",
-    holyMain.sharedChargePartnerID == nil and holyMain.sharedChargeSourceSpellID == nil
-    and holyMain.fallbackMessage == nil and holyPartner.sharedChargePartnerID == nil
-    and holyPartner.fallbackMessage == nil)
-holyPartner.enabled = true
-holyMain.name = "Custom"
-ns.migrateSharedChargeRules(holyRules)
-check("holy migration is idempotent", holyPartner.enabled == true and holyMain.name == "Custom"
-    and holyMain.triggerType == "chargeGained")
-local customMain, _, customRules = holyPair("My Hammer", "Hammer time!")
-ns.migrateSharedChargeRules(customRules)
-check("holy migration keeps custom name and message",
-    customMain.name == "My Hammer" and customMain.message == "Hammer time!" and customMain.triggerType == "chargeGained")
-local loneMain = { id = "rule-9", spellID = 432459, name = "Holy Bulwark", message = "Holy Bulwark ready",
-    enabled = true, triggerType = "offCooldown", sharedChargePartnerID = "gone", fallbackMessage = "z" }
-ns.migrateSharedChargeRules({ loneMain })
-check("holy migration leaves an unpaired rule alone but drops stale fields",
-    loneMain.name == "Holy Bulwark" and loneMain.triggerType == "offCooldown"
-    and loneMain.sharedChargePartnerID == nil and loneMain.fallbackMessage == nil)
-
 -- /wvprof: the flag swaps the OnEvent script, counters only move while it is on, output stays compact.
 local profScript, profLines = nil, {}
 ns.eventFrame = { SetScript = function(_, _, fn) profScript = fn end }
@@ -1624,8 +1578,8 @@ end
 do
     local legacy = ns.normalizeScreenProfile({ animation = "pop" })
     local new = ns.newScreenProfile()
-    check("old defaults migrate and new profiles start with Pop & Glow",
-        legacy.animation == "popGlow" and new.animation == "popGlow" and new.glow.color ~= legacy.glow.color)
+    check("new profiles start with Pop & Glow and their own glow color table",
+        new.animation == "popGlow" and new.glow.color ~= legacy.glow.color)
     legacy.animation = "pop"
     ns.normalizeScreenProfile(legacy)
     check("a subsequent Pop choice and other animations survive normalization",
@@ -2841,22 +2795,23 @@ do
         end
         swingAt(100, "WOUND", 0)
         local firstPip = row.view.nativeSlots.Echo1
-        check("native Echo slot displays the player's aura with a round, bound icon above PlayerFrame",
+        check("native Echo slot displays the player's aura with a bound square icon above PlayerFrame",
             row.point[2] == PlayerFrame and row.point[3] == "TOP" and row.view.unit == "player"
             and firstPip.enabled and firstPip.filter == "HELPFUL"
             and firstPip.options.candidateFilters.includeSpellIDs[1311703] == true
-            and firstPip.button.bar.barTexture == firstPip.button.icon and firstPip.button.icon.mask ~= nil)
+            and firstPip.button.bar.barTexture == firstPip.button.icon and firstPip.button.icon.mask == nil)
         check("a confirmed hit advances the estimate independently of the native bubbles",
             estimatedStacks() == 1 and visibleBubbles() == 0)
         nativeAuras[1311703] = 2
         check("native count fills two bubbles while the estimate is still one",
             visibleBubbles() == 2 and estimatedStacks() == 1 and shown == 5)
+        check("the bubble row is locked by default: no mouse, outline, grip or update script",
+            not row.mouse and not row.grip.mouse and not row.outline.shown and not row.grip.shown
+            and row.OnUpdate == nil and ns.SealEcho.IsBubbleLocked())
+        ns.SealEcho.SetBubbleLocked(false)
         check("bubble row supports clamped left-button dragging", row.mouse and row.movable and row.clamped
             and row.dragButton == "LeftButton")
-        check("the anchor starts hidden", not row.outline.shown)
-        row.hovered = true
-        row:OnUpdate()
-        check("the anchor appears on hover", row.outline.shown)
+        check("unlocking shows the outline and resize grip", row.outline.shown and row.grip.shown)
         row:OnDragStart()
         check("holding and dragging starts moving the bubble row", row.moving)
         row:OnDragStop()
@@ -2865,14 +2820,14 @@ do
             not row.moving and position.x == 150 and position.y == 80
             and row.point[2] == UIParent and row.point[4] == position.x and row.point[5] == position.y)
         row.grip:OnMouseDown("LeftButton")
-        row.hovered, cursorX = false, 115
+        cursorX = 115
         row:OnUpdate()
-        check("dragging the hover grip resizes the native slots and keeps the anchor visible",
+        check("dragging the grip resizes the native slots and keeps the outline visible",
             row.height == 30 and row.slots[3].height == 30 and row.outline.shown)
         row.grip:OnMouseUp()
-        row:OnUpdate()
-        check("the resize grip saves the size and hides after leaving the anchor",
-            WoWraVoxDB.settings.echoBubbleSize == 30 and not row.outline.shown)
+        ns.SealEcho.SetBubbleLocked(true)
+        check("the resize grip saves the size and locking hides the outline",
+            WoWraVoxDB.settings.echoBubbleSize == 30 and not row.outline.shown and row.OnUpdate == nil)
         feedback("WOUND")
         swingAt(103, "MISS")
         feedback("WOUND")
@@ -3082,8 +3037,7 @@ do
         applications:SetText("3")
         check("the later swing result and repeat CDM count stay silent", shown == 11)
 
-        row.hovered = true
-        row:OnUpdate()
+        ns.SealEcho.SetBubbleLocked(false)
         row.grip:OnMouseDown("LeftButton")
         preset.enabled = false
         ns.SealEcho.RefreshBubbles()

@@ -19,6 +19,10 @@ const ruleOutput = fs.readFileSync(path.join(root, "RuleOutput.lua"), "utf8").re
   /^local _, ns = \.\.\.$/m,
   "local _, ns = addonName, addonNamespace",
 );
+const logStore = fs.readFileSync(path.join(root, "LogStore.lua"), "utf8").replace(
+  /^local addonName, ns = \.\.\.$/m,
+  "local addonName, ns = addonName, addonNamespace",
+);
 // The harness is split at the marker: mocks must exist before the module runs, the checks after.
 const [mocks, checks] = fs.readFileSync(path.join(__dirname, "Test-AuraSoundFallback.lua"), "utf8")
   .split("-- ==== MODULE ====");
@@ -27,6 +31,8 @@ const program = [
   "local addonNamespace = {}",
   "local ns = addonNamespace",
   mocks,
+  "GetServerTime = function() return os.time() end",
+  "do", logStore, "end",
   module_,
   "do", ruleOutput, "end",
   checks,
