@@ -1,5 +1,4 @@
 ## Interface: 16001
-## Category: Tris
 ## X-Compatible-With: forever
 ## Title: WoWraVox
 ## Notes: Spoken and on-screen notifications for player auras, equipped items, and spell cooldowns.
