@@ -1,22 +1,53 @@
 local addonName, ns = ...
 
--- Windfury: a group (created under Add Rule) that says "Oh yeah" on an extra attack.  With an own
--- Assets\OhYeah.mp3 (not shipped) it plays that sample instead.  Addons get no combat log, but
--- an extra attack shows up as a main-hand swing right after the previous one.
--- ponytail: any extra attack counts (Reckoning too).
+-- Windfury: a group (created under Add Rule) that says "Oh yeah" on a Windfury proc.  With an own
+-- Assets\\OhYeah.mp3 (not shipped) it plays that sample instead.  Addons get no combat log, but on Forever a proc
+-- arrives as SPELL_UPDATE_COOLDOWN with the proc's spell ID (idea from other Windfury addons, e.g.
+-- github.com/GuppitusMaximus/windfury).  With debug logging on, the raw combat events go to the "windfury" log stream.
 do
     local presetID, media, icon = "windfury", "Oh Yeah", 136114 -- Windfury Totem icon
     local path = "Interface\\AddOns\\WoWraVox\\Assets\\OhYeah.mp3"
-    local last
+    -- Totem and weapon proc spells.
+    local procIDs = {}
+    for _, id in ipairs({ 8516, 10608, 10610, 439440, 439441, 8233, 8236, 10484, 16361, 16363 }) do procIDs[id] = true end
+    local minGap, lastProc = 0.3, -10
     local frame = CreateFrame("Frame")
 
-    local function registerSound()
-        local library = LibStub and LibStub("LibSharedMedia-3.0", true)
-        if library then library:Register("sound", media, path) end
+    local function public(value) return not (issecretvalue and issecretvalue(value)) end
+    -- Automatic with WoWraVox's debug logging: which procs and buffs the client reports in combat while a Windfury
+    -- group exists, each at most every 10 s.  The cap is set at load, or the login prune cuts the stream to 400.
+    if ns.Log then ns.Log.SetCap("windfury", 3000) end
+    local logged = {}
+    local function log(...)
+        if not (ns.Log and ns.AuraSoundFallback and ns.AuraSoundFallback.debugEnabled == true
+            and InCombatLockdown()) then return end
+        for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
+            if rule.presetID == presetID then
+                local parts = {}
+                for i = 1, select("#", ...) do
+                    local value = select(i, ...)
+                    parts[#parts + 1] = public(value) and tostring(value) or "secret"
+                end
+                local line, now = table.concat(parts, " "), GetTime()
+                if line ~= "PROC" and logged[line] and now - logged[line] < 10 then return end
+                logged[line] = now
+                ns.Log.Add("windfury", ("%.3f %s"):format(now, line))
+                return
+            end
+        end
     end
 
-    local function hasSample()
-        local willPlay, handle = PlaySoundFile(path, "Master")
+    -- Reckoning: an ordinary stacks rule on the stored charges (max 4).
+    local reckoningPreset, reckoningSpell = "reckoning", 1326084
+    local finishMedia, finishPath = "Finish Him", "Interface\\AddOns\\WoWraVox\\Assets\\FinishHim.mp3"
+
+    local function registerSound(name, file)
+        local library = LibStub and LibStub("LibSharedMedia-3.0", true)
+        if library then library:Register("sound", name or media, file or path) end
+    end
+
+    local function hasSample(file)
+        local willPlay, handle = PlaySoundFile(file or path, "Master")
         if willPlay and handle then StopSound(handle) end
         return willPlay == true
     end
@@ -43,6 +74,28 @@ do
         return rule
     end
 
+    ns.Reckoning = {}
+    -- The "Reckoning" card under Add Rule: returns the existing group or creates it.
+    function ns.Reckoning.GetOrCreateRule()
+        if not (WoWraVoxDB and WoWraVoxDB.auras) then return end
+        for _, rule in ipairs(WoWraVoxDB.auras) do
+            if rule.presetID == reckoningPreset then return rule end
+        end
+        local rule = ns.newAuraRule()
+        rule.name, rule.presetID = "Reckoning", reckoningPreset
+        rule.spellIDs = { reckoningSpell }
+        rule.applyEnabled, rule.expireEnabled = false, false
+        rule.applyMessage, rule.expireMessage = "", ""
+        rule.stackThresholdEnabled, rule.stackThreshold = true, 4
+        local sample = hasSample(finishPath)
+        if sample then registerSound(finishMedia, finishPath) end
+        rule.stacksReachedEnabled, rule.stacksReachedMessage = not sample, "Finish him"
+        rule.stacksReachedSoundEnabled, rule.stacksReachedSoundMediaName = sample, sample and finishMedia or nil
+        ns.registerNewRule(rule, "auras")
+        table.insert(WoWraVoxDB.auras, rule)
+        return rule
+    end
+
     local function play()
         for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
             if rule.presetID == presetID and rule.enabled and ns.Profiles.RuleMatchesCurrentSpecialization(rule) then
@@ -54,7 +107,19 @@ do
         end
     end
 
-    frame:SetScript("OnEvent", function(_, event, _, swingType)
+    -- A real cooldown (its own or the global one) carries a category; a proc does not.
+    local function onCooldown(spellID, baseSpellID, category, startRecoveryCategory)
+        if not (public(spellID) and public(baseSpellID) and public(category) and public(startRecoveryCategory)) then return end
+        if not (procIDs[spellID] or procIDs[baseSpellID]) then return end
+        if (category or 0) ~= 0 or (startRecoveryCategory or 0) ~= 0 then return end
+        local now = GetTime()
+        if now - lastProc < minGap then return end
+        lastProc = now
+        log("PROC")
+        play()
+    end
+
+    frame:SetScript("OnEvent", function(_, event, ...)
         if event == "PLAYER_ENTERING_WORLD" then
             -- A group has no spell to take an icon from.
             for _, rule in ipairs(WoWraVoxDB and WoWraVoxDB.auras or {}) do
@@ -62,18 +127,33 @@ do
                     rule.icon = icon
                     if rule.applySoundMediaName == media then registerSound() end
                 end
+                if rule.stacksReachedSoundMediaName == finishMedia then registerSound(finishMedia, finishPath) end
+            end
+            -- Own samples show up in the sound list as soon as the file is there (played and stopped at once).
+            if hasSample() then registerSound() end
+            if hasSample(finishPath) then registerSound(finishMedia, finishPath) end
+            return
+        end
+        if event == "UNIT_AURA" then
+            local _, info = ...
+            local added = info and info.addedAuras
+            if public(added) then -- in combat the client makes the list secret, ipairs would error
+                for _, aura in ipairs(added or {}) do log("AURA", aura.spellId, aura.name) end
             end
             return
         end
-        if issecretvalue and issecretvalue(swingType) then return end
-        local mainHand = Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.MainHand
-        if swingType ~= nil and swingType ~= mainHand then return end
-        local now = GetTime()
-        if last and now - last < 0.5 then play() end
-        last = now
+        if event == "SPELL_UPDATE_COOLDOWN" then
+            -- Procs carry no category; real cooldowns would only flood the log.
+            local spellID, baseSpellID, category, startRecoveryCategory = ...
+            if public(category) and public(startRecoveryCategory) and category == nil and startRecoveryCategory == nil then
+                log("CD", spellID, baseSpellID)
+            end
+            onCooldown(spellID, baseSpellID, category, startRecoveryCategory)
+        end
     end)
     frame:RegisterEvent("PLAYER_ENTERING_WORLD")
-    pcall(frame.RegisterEvent, frame, "PLAYER_SWING")
+    pcall(frame.RegisterEvent, frame, "SPELL_UPDATE_COOLDOWN")
+    pcall(frame.RegisterUnitEvent, frame, "UNIT_AURA", "player")
     SLASH_WOWRAVOXOH1 = "/wvoh"
     if SlashCmdList then SlashCmdList.WOWRAVOXOH = play end
 end

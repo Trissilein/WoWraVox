@@ -451,7 +451,19 @@ function SoundPicker.choices()
             items[#items + 1] = { text = name, value = NOTIFICATION_MEDIA_PREFIX .. name }
         end
     end
-    return items
+    -- Alphabetical below each heading (headings have no value).
+    local function key(item) return (item.text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")):lower() end
+    local sorted, group = {}, {}
+    local function flush()
+        table.sort(group, function(a, b) return key(a) < key(b) end)
+        for _, item in ipairs(group) do sorted[#sorted + 1] = item end
+        group = {}
+    end
+    for _, item in ipairs(items) do
+        if item.value then group[#group + 1] = item else flush(); sorted[#sorted + 1] = item end
+    end
+    flush()
+    return sorted
 end
 
 -- A ticked CheckButton answers true or 1 from GetChecked().
@@ -2877,6 +2889,10 @@ function ns._Aura.observeStacks(spellID, count, instanceID, source, baseline)
             and ns.Profiles.RuleMatchesCurrentSpecialization(rule) then
             if ns._Aura.stackRuleMatches(rule, spellID) then
                 local threshold = ns._Aura.stackThreshold(rule)
+                if rule.presetID == "reckoning" and ns.AuraSoundFallback then
+                    ns.AuraSoundFallback.Log("STACKS", string.format("reckoning count=%d/%d source=%s instance=%s",
+                        count, threshold, tostring(source), tostring(hasInstance)))
+                end
                 local bucket = ns._Aura.stackStates[rule]
                 local state = bucket and hasInstance and bucket.byInstance[instanceID] or nil
                 if not state and bucket then state = bucket.bySpell[spellID] end
@@ -9180,6 +9196,7 @@ function SoundPicker.build()
                 row.text:SetText(item.text)
                 row.text:SetFontObject(item.value and GameFontHighlight or GameFontNormal)
                 row.check:SetShown(item.value ~= nil and popup.owner.screenValue == item.value)
+                if offset + i == popup.cursor then row:LockHighlight() else row:UnlockHighlight() end
             end
         end
     end
@@ -9225,13 +9242,47 @@ function SoundPicker.build()
         for i, item in ipairs(self.list) do
             if item.value and item.value == self.owner.screenValue then offset = math.max(0, i - 5) break end
         end
+        self.cursor = nil
         slider:SetValue(math.min(offset, max))
         draw()
     end
+    -- A letter or digit moves to the next entry starting with it.
+    function popup:jumpTo(letter)
+        local total = #self.list
+        local from = self.cursor or math.floor(slider:GetValue() + 0.5)
+        for step = 1, total do
+            local index = (from + step - 1) % total + 1
+            local item = self.list[index]
+            local text = item.value and item.text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|[rTt][^|]*", "")
+            if text and text:sub(1, 1):upper() == letter then
+                self.cursor = index
+                slider:SetValue(math.min(math.max(0, index - 5), math.max(0, total - count)))
+                draw()
+                return
+            end
+        end
+    end
+    -- Keyboard only out of combat: passing other keys through is not allowed during combat.
+    popup:SetScript("OnKeyDown", function(self, key)
+        if InCombatLockdown() then return end
+        local own = #key == 1 and key:match("%w") ~= nil
+        self:SetPropagateKeyboardInput(not own)
+        if own then self:jumpTo(key) end
+    end)
     switch:SetScript("OnClick", function() popup:showList(not popup.extra) end)
-    popup:SetScript("OnShow", function(self) self:RegisterEvent("GLOBAL_MOUSE_DOWN") end)
-    popup:SetScript("OnHide", function(self) self:UnregisterEvent("GLOBAL_MOUSE_DOWN") end)
-    popup:SetScript("OnEvent", function(self)
+    popup:SetScript("OnShow", function(self)
+        self:RegisterEvent("GLOBAL_MOUSE_DOWN")
+        self:RegisterEvent("PLAYER_REGEN_DISABLED")
+        local free = not InCombatLockdown()
+        if free then self:SetPropagateKeyboardInput(true) end
+        self:EnableKeyboard(free)
+    end)
+    popup:SetScript("OnHide", function(self)
+        self:UnregisterEvent("GLOBAL_MOUSE_DOWN")
+        self:UnregisterEvent("PLAYER_REGEN_DISABLED")
+    end)
+    popup:SetScript("OnEvent", function(self, event)
+        if event == "PLAYER_REGEN_DISABLED" then self:EnableKeyboard(false) return end
         if not self:IsMouseOver() and not self.owner.hit:IsMouseOver() then self:Hide() end
     end)
     return popup
@@ -10780,6 +10831,16 @@ local function styleCreationOption(button, iconPath, title, description, y, pare
         end)
         creationView.echoesButton:Hide()
     end
+    creationView.reckoningButton = CreateFrame("Button", nil, creationView.classPresetPanel, "BackdropTemplate")
+    styleCreationOption(creationView.reckoningButton, "Interface\\Icons\\Spell_Holy_BlessingOfStrength",
+        L("Reckoning"), L("Say Finish him at 4 stacks."), -42, creationView.classPresetPanel)
+    creationView.reckoningButton:SetScript("OnClick", function()
+        local rule = ns.Reckoning and ns.Reckoning.GetOrCreateRule()
+        if not rule then return end
+        rebuildAuraWatches()
+        syncAllAuras(true)
+        selectRule(rule, "auras")
+    end)
     creationView.classPresetPanel:Hide()
     creationView.classDivider:Hide()
 
@@ -10808,16 +10869,15 @@ local function styleCreationOption(button, iconPath, title, description, y, pare
         self.classPresetPanel:SetPoint("TOPLEFT", self, "TOPLEFT", inset, -258)
         self.classPresetPanel:SetPoint("TOPRIGHT", self, "TOPRIGHT", -inset, -258)
         self.classPresetPanel:SetHeight(132)
-        self.sealsButton:ClearAllPoints()
         local panelWidth = width - inset * 2 - 28
-        local showEchoes = self.echoesButton and self.echoesButton:IsShown()
-        local presetWidth = math.max(1, showEchoes and (panelWidth - gap) / 2 or panelWidth)
-        self.sealsButton:SetSize(presetWidth, 76)
-        self.sealsButton:SetPoint("TOPLEFT", self.classPresetPanel, "TOPLEFT", 14, -42)
-        if self.echoesButton then
-            self.echoesButton:ClearAllPoints()
-            self.echoesButton:SetSize(presetWidth, 76)
-            self.echoesButton:SetPoint("TOPLEFT", self.sealsButton, "TOPRIGHT", gap, 0)
+        local cards = { self.sealsButton }
+        if self.echoesButton and self.echoesButton:IsShown() then cards[#cards + 1] = self.echoesButton end
+        cards[#cards + 1] = self.reckoningButton
+        local presetWidth = math.max(1, (panelWidth - gap * (#cards - 1)) / #cards)
+        for index, card in ipairs(cards) do
+            card:ClearAllPoints()
+            card:SetSize(presetWidth, 76)
+            card:SetPoint("TOPLEFT", self.classPresetPanel, "TOPLEFT", 14 + (index - 1) * (presetWidth + gap), -42)
         end
         self.importButton:ClearAllPoints()
         self.importButton:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", inset, 10)
