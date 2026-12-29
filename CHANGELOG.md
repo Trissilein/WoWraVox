@@ -1,5 +1,13 @@
 # WoWraVox
 
+## Unreleased
+
+- Windfury card under Add Rule: says "Oh yeah" on an extra attack, triggered by the proc itself.
+- Reckoning card under Add Rule: says "Finish him" at 4 stacks.
+- The sound list is sorted by name under each heading; type a letter to jump (outside combat).
+- Voices are followed by name and default to the human voice, at 100% volume and 130% speed.
+- **Forever:** Fixed a Lua error when aura updates are hidden in combat.
+
 ## 0.17.0
 
 - Opt in to Self-Improvement to learn consistent aura durations and non-charge cooldowns from separate observations. Confirmed timings can fill in when the game hides live data. The learning overview in the main sidebar shows new measurements, fallback use and cooldown corrections by session.
